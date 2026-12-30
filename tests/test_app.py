@@ -1,0 +1,90 @@
+import io
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+APP = str(Path(__file__).resolve().parent.parent / "app.py")
+
+
+@pytest.fixture
+def app(monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "1")
+    at = AppTest.from_file(APP, default_timeout=100).run()
+    assert not at.exception
+    return at
+
+
+def test_make_a_plan_and_see_it(app):
+    next(b for b in app.button if b.label == "Make plan").click().run()
+    assert not app.exception
+    assert [m.label for m in app.metric][:2] == ["Baking starts", "Van leaves"]
+    assert not app.error
+    for name in ("routes_page", "bake_page", "packers_page"):    # the same visitor opens the plan's pages
+        source = Path(APP).read_text(encoding="utf-8")
+        at = AppTest.from_string(source[:source.index("st.navigation([")].replace("Path(__file__)", f"Path({APP!r})")
+                                 + f"\n{name}()\n", default_timeout=60)
+        at.session_state["store"] = app.session_state["store"]
+        at.run()
+        assert not at.exception and not at.info
+
+
+@pytest.mark.parametrize("name", ["orders_page", "customers_page", "routes_page", "bake_page", "packers_page", "capacity_page", "settings_page"])
+def test_pages_open(monkeypatch, name):
+    monkeypatch.setenv("DEMO_MODE", "1")
+    source = Path(APP).read_text(encoding="utf-8")
+    source = source[:source.index("st.navigation([")].replace("Path(__file__)", f"Path({APP!r})") + f"\n{name}()\n"
+    at = AppTest.from_string(source, default_timeout=60).run()
+    assert not at.exception
+
+
+def test_csv_orders(monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "1")
+    source = Path(APP).read_text(encoding="utf-8")
+    ns = {"__file__": APP, "__name__": "app_under_test"}
+    exec(compile(source[:source.index("st.navigation([")], APP, "exec"), ns)
+    c, p = [dict(id="C01", name="Cafe One")], [dict(id="BAG", name="Baguette")]
+    ok = ns["read_orders"](io.StringIO("Customer,Product,Quantity\ncafe one,BAG,10\nC01,baguette,5\n"), c, p)
+    assert ok == [dict(customer_id="C01", product_id="BAG", quantity=15)]
+    with pytest.raises(ns["PlanError"], match="Row 2: unknown customer"):
+        ns["read_orders"](io.StringIO("customer,product,quantity\nNobody,BAG,1\n"), c, p)
+    with pytest.raises(ns["PlanError"], match="whole number"):
+        ns["read_orders"](io.StringIO("customer,product,quantity\nC01,BAG,1.5\n"), c, p)
+
+
+def test_customer_edits_are_saved(monkeypatch):
+    import pandas as pd
+    monkeypatch.setenv("DEMO_MODE", "1")
+    source = Path(APP).read_text(encoding="utf-8")
+    ns = {"__file__": APP, "__name__": "app_under_test"}
+    exec(compile(source[:source.index("st.navigation([")], APP, "exec"), ns)
+    store = ns["Store"]()
+    old = store.customers()
+    assert ns["clean_customers"](pd.DataFrame(old), {c["id"]: c for c in old}) == old
+    new = dict(name="New Cafe", address="1 Main St", lat=41.9, lon=-87.65, access="key", window_open="02:00",
+               window_close="06:30", service_min=5, active=True, can_split=None, note=None, id=None)
+    rows = ns["clean_customers"](pd.DataFrame(old[1:] + [new]), {c["id"]: c for c in old})
+    store.save_customers(rows)
+    assert store.customers()[-1]["id"] == "C31"
+    assert not any(o["customer_id"] == "C01" for o in store.standing("Mon"))   # deleted with its orders
+    rows[0].update(window_open="02:00", window_close="01:00")
+    with pytest.raises(ns["PlanError"], match="earlier"):
+        ns["clean_customers"](pd.DataFrame(rows), {})
+
+def test_capacity_page_runs(monkeypatch):
+    from datetime import date, timedelta
+
+    from bakery.store import Store
+    monkeypatch.setenv("DEMO_MODE", "1")
+    store, day = Store(), date.today() + timedelta(days=1)
+    store.save_orders(day, [dict(customer_id=c, product_id=p, quantity=80) for c in ("C01", "C03") for p in ("BUTTER", "SOUR", "BAG")])
+    source = Path(APP).read_text(encoding="utf-8")
+    source = source[:source.index("st.navigation([")].replace("Path(__file__)", f"Path({APP!r})") + "\ncapacity_page()\n"
+    at = AppTest.from_string(source, default_timeout=150)
+    at.session_state["store"] = store
+    at.run()
+    next(n for n in at.number_input if n.label == "Boxes per trip").set_value(200)
+    next(b for b in at.button if b.label == "Run the test").click().run()
+    assert not at.exception and not at.error
+    assert "Most with your changes" in [m.label for m in at.metric]
+    assert len(at.dataframe) == 3

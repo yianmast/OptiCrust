@@ -1,0 +1,7 @@
+ortools>=9.12
+streamlit>=1.50
+plotly>=6.0
+pandas>=2.2
+SQLAlchemy>=2.0
+requests>=2.32
+# For Postgres (DATABASE_URL), also add: psycopg2-binary
