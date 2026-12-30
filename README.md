@@ -25,9 +25,11 @@ OptiCrust plans the whole night in about 20 seconds.
 2. **Schedules the ovens** minute by minute: loading, baking, unloading and cooling.
 3. **Schedules the packers**, using as few as possible.
 4. **Splits large orders** over two trips when that helps, with at least half of every product on the first.
-5. **Flags what does not fit**, and says when a car could deliver it instead.
-6. **Prints the work**: a driver sheet, a baker sheet, and a schedule for each packer.
-7. **Tests capacity**: how much more the bakery could sell, and what is worth adding first.
+5. **Delivers part of an order when the whole does not fit**, for customers who allow it. They get at least half of every
+   product in time to open. The rest is baked, packed and flagged for an expedite, with the latest time to leave.
+6. **Flags what still does not fit**, and says when a car could deliver it instead.
+7. **Prints the work**: a driver sheet, a baker sheet, and a schedule for each packer.
+8. **Tests capacity**: how much more the bakery could sell, and what is worth adding first.
 
 | Routes | Capacity test |
 |---|---|
@@ -47,13 +49,14 @@ waits longer than the 5-hour freshness limit.
 | Baking starts | 12:17 AM | 12:14 AM | 11:35 PM | 12:08 AM | 12:08 AM | 10:37 PM | 10:12 PM |
 | Croissants, oven to van (average) | 89 min | 89 min | 88 min | 94 min | 103 min | 97 min | 100 min |
 
-**When one van is not enough.** With 25% larger orders on Saturday, the big van alone has to leave out a shop with 60
-boxes. Adding a mini van serves everyone:
+**When one van is not enough.** With 25% larger orders on Saturday, 377 boxes do not fit in two trips of 160. The
+planner still gets bread to every shop:
 
-| Vehicles available | Boxes delivered | Customers missed | Baking starts |
+| Vehicles available | Delivered on time | To expedite | Customers missed |
 |---|---|---|---|
-| Big van (160 boxes) | 317 | 1 | 10:09 PM |
-| Big van and mini van (60 boxes) | 377 | 0 | 8:50 PM |
+| Big van (160 boxes), whole orders only | 317 boxes | none | 1 |
+| Big van, partial orders allowed | 320 boxes | 57 boxes for 2 shops | 0 |
+| Big van and mini van (60 boxes) | 377 boxes | none | 0 |
 
 The solvers stop at a time limit, so another run can differ, usually by a few minutes.
 
@@ -96,14 +99,14 @@ constraint applies only when the left side is true.
 
 ### Stage 1: routes
 
-A multi-trip vehicle routing problem with a mixed fleet, time windows, optional customers and split deliveries.
+A multi-trip vehicle routing problem with a mixed fleet, time windows, optional customers, and split or partial orders.
 
 **Sets**
 
 | Symbol | Meaning |
 |---|---|
 | $`N`$ | Customers |
-| $`S \subseteq N`$ | Customers who accept a split order. Each has a second, optional visit $`i'`$ |
+| $`S \subseteq N`$ | Customers who accept a split or partial order. Each has a second, optional visit $`i'`$ |
 | $`V`$ | Visits: all of $`N`$, plus $`i'`$ for every $`i \in S`$. The base is $`0`$ |
 | $`F`$ | Vehicles available that day |
 | $`R`$ | All trips that could be made. $`R_f \subseteq R`$ are the trips of vehicle $`f`$, in order |
@@ -141,19 +144,23 @@ m_i = \sum_{\phi} \left\lceil \frac{1}{\kappa_\phi} \sum_{p \in \phi} \left\lcei
 | $`z_r \in \{0,1\}`$ | Trip $`r`$ is used |
 | $`\gamma_f \in \{0,1\}`$ | Vehicle $`f`$ is used |
 | $`q_v \ge 0`$ | Boxes delivered at visit $`v`$ |
+| $`e_i \ge 0`$ | Boxes of customer $`i`$ left for an expedite |
+| $`\eta_i \in \{0,1\}`$ | Customer $`i`$ gets a partial order |
 | $`T_v`$ | Arrival time at visit $`v`$ |
 | $`D_r,\ B_r`$ | Departure and return of trip $`r`$ |
 
 **Objective**
 
 Serve as many customers as possible, then drive as little as possible. An extra trip must save more than 10 minutes of
-driving. Another vehicle needs another driver, so it must save an hour. Less time on the road breaks ties.
+driving. Another vehicle needs another driver, so it must save an hour. A partial order is much better than a missed customer, but
+worse than any extra driving. Less time on the road breaks ties.
 
 ```math
 \min \; \sum_{i \in N} M_i \Big(1 - \sum_{r \in R} y_i^r\Big)
 \; + \; 10 \sum_{r \in R} \sum_{u,v} \tau_{uv} \, x_{uv}^r
 \; + \; 100 \sum_{r \in R} z_r
 \; + \; 600 \sum_{f \in F} \gamma_f
+\; + \; \sum_{i \in S} (10000 \, \eta_i + 20 \, e_i)
 \; + \; \sum_{r \in R} (B_r - D_r)
 ```
 
@@ -208,17 +215,22 @@ D_r \ge \max(t_{\min}, \rho_r)
 B_r \le t_{\max}
 ```
 
-Split orders. The first delivery has at least $`m_i`$ boxes. The rest comes later, on another trip or another vehicle:
+Split and partial orders. The first delivery has at least $`m_i`$ boxes. The rest either comes later, on another trip or
+vehicle, or is left for an expedite:
 
 ```math
 \begin{aligned}
 q_i &= b_i && \forall i \in N \setminus S \\
-q_i + q_{i'} &= b_i, \quad q_i \ge m_i && \forall i \in S \\
+q_i + q_{i'} + e_i &= b_i, \quad q_i \ge m_i && \forall i \in S \\
+\eta_i &\le e_i \le b_i \, \eta_i && \forall i \in S \\
+\textstyle\sum_r y_{i'}^r + \eta_i &\le \textstyle\sum_r y_i^r && \forall i \in S \\
 \textstyle\sum_r y_{i'}^r = 0 &\Rightarrow q_{i'} = 0 && \forall i \in S \\
-\textstyle\sum_r y_{i'}^r = 1 &\Rightarrow q_{i'} \ge 1, \;\; \textstyle\sum_r y_i^r = 1, \;\; T_{i'} \ge T_i + s_i && \forall i \in S \\
+\textstyle\sum_r y_{i'}^r = 1 &\Rightarrow q_{i'} \ge 1, \;\; T_{i'} \ge T_i + s_i && \forall i \in S \\
 y_i^r + y_{i'}^r &\le 1 && \forall i \in S,\ r \in R
 \end{aligned}
 ```
+
+The third line means an order has at most one follow-up, and never without a first delivery.
 
 *In the code*, trips are not a separate index. The base is copied once per trip and the whole night, for all vehicles, is one
 `AddCircuit` constraint, with a self-loop for a skipped visit. Capacity is tracked by adding up boxes along the route, which keeps the
@@ -227,6 +239,7 @@ model linear.
 ### Stage 2: ovens and packing
 
 A scheduling problem with limited resources. The stops of each trip, $`v_1^r, \dots, v_{n_r}^r`$, are now fixed.
+Orders for a car or an expedite count as one more trip, with a fixed pick-up time (8:00 AM, or earlier if a deadline needs it).
 
 **Sets**
 
@@ -412,7 +425,7 @@ streamlit run app.py
 
 The sample customers, a week of orders and all drive times are included. Pick a day in the sidebar and select **Make plan**.
 
-To run the 56 tests:
+To run the 60 tests:
 
 ```
 pip install pytest
