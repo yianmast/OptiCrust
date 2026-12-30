@@ -259,11 +259,11 @@ def capacity_chart(now: dict[str, int], changed: dict[str, int] | None, names: d
     fig.add_vline(x=today, line=dict(color=INK, width=1), annotation_text=f"Today's orders: {today:,}",
                   annotation_position="top")
     fig.update_layout(barmode="group", bargroupgap=0.1, height=(330 if changed else 270), plot_bgcolor="#ffffff",
-                      paper_bgcolor="#ffffff", margin=dict(l=8, r=60, t=60, b=8), showlegend=bool(changed),
+                      paper_bgcolor="#ffffff", margin=dict(l=8, r=60, t=60, b=48), showlegend=bool(changed),
                       font=dict(color=INK, size=13), legend=dict(orientation="h", y=1.18, yanchor="bottom", x=0))
     fig.update_xaxes(gridcolor=GRID, tickfont=dict(color=MUTED), title=dict(text="Boxes per night", font=dict(color=MUTED)),
                      rangemode="tozero")
-    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_yaxes(autorange="reversed", showgrid=False, automargin=True, ticksuffix="  ")
     return fig
 
 

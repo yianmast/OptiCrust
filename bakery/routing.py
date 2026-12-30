@@ -30,13 +30,14 @@ def car_ok(c: dict, drive: int, settings: dict) -> tuple[bool, int]:
 
 def solve_routes(customers: list[dict], demand: dict, travel: list[list[int]], settings: dict,
                  ready: list[int] | None = None, least_first: dict[str, int] | None = None,
-                 late: int = 0) -> dict:
+                 late: int = 0, work: float | None = None) -> dict:
     """travel is in minutes; index 0 is the base, index i is customers[i-1].
 
     ready[r] is the earliest departure of trip r, as reported by Stage 2.
     least_first has the smallest first delivery, in boxes, of each customer whose
     order may be split. The rest then arrives on a later trip.
     late is what leaving a minute later is worth, against 10 for a minute of driving.
+    work limits the search by effort instead of time, so that equal inputs give equal routes.
     """
     cap, load = int(settings["van_capacity"]), int(settings["load_min"])
     least_first = {k: v for k, v in (least_first or {}).items() if v < demand[k]["total_boxes"]}
@@ -145,8 +146,13 @@ def solve_routes(customers: list[dict], demand: dict, travel: list[list[int]], s
     m.minimize(sum(cost) + end - dep[0] - late * sum(dep))
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = float(settings["route_seconds"])
-    solver.parameters.num_workers = int(os.getenv("SOLVER_WORKERS", "8"))
+    if work:
+        solver.parameters.interleave_search = True
+        solver.parameters.num_workers = 8           # fixed: it is part of what makes runs repeatable
+        solver.parameters.max_deterministic_time = work
+    else:
+        solver.parameters.max_time_in_seconds = float(settings["route_seconds"])
+        solver.parameters.num_workers = int(os.getenv("SOLVER_WORKERS", "8"))
     solver.parameters.random_seed = 1
     if solver.solve(m) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise PlanError("No route was found in time. Check the van hours, or raise the route solving time.")

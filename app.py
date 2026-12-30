@@ -19,6 +19,8 @@ ASSETS = Path(__file__).parent / "assets"
 st.set_page_config(page_title="OptiCrust", page_icon=str(ASSETS / "icon.svg"), layout="wide")
 st.logo(str(ASSETS / "logo.svg"), size="large", icon_image=str(ASSETS / "icon.svg"))
 st.html("""<style>
+/* Times such as 11:33 PM must fit in six columns */
+[data-testid="stMetricValue"] { font-size: 1.5rem; }
 /* The page you are on, in the side menu */
 [data-testid="stSidebarNavLink"][aria-current="page"] { background-color: #14532d; }
 [data-testid="stSidebarNavLink"][aria-current="page"] * { color: #ffffff !important; }

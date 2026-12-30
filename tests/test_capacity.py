@@ -60,3 +60,11 @@ def test_growing_one_type_leaves_the_others():
 @pytest.mark.parametrize("knob", KNOBS)
 def test_knobs_are_settings(knob):
     assert knob in set_up(("C01",))[1]["settings"]
+
+
+def test_runs_are_repeatable():
+    results = []
+    for _ in range(2):
+        test, inp, _ = set_up(("C01", "C02", "C03", "C05", "C09", "C13"), van_capacity=50)
+        results.append(test.run(inp["settings"], "Now"))
+    assert results[0] == results[1]

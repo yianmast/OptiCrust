@@ -24,8 +24,8 @@ STEP = 5             # growth is tested in steps of 5%
 TOP = 300            # and up to three times today's orders
 LOOK_AHEAD = 30      # sizes to try beyond the first failure
 PLENTY = 40          # "as many as needed", to look at one stage by itself
-ROUTE_SECONDS = 3
-LATE = (0, 10)       # look for short routes, and for routes that give the bakery more time
+ROUTE_WORK = 0.3     # solver effort per route search; fixed effort makes runs repeatable
+LATE = (0, 10, 40)       # look for short routes, and for routes that give the bakery more time
 KNOBS = ("max_packers", "bakers", "croissant_ovens", "bread_levels", "max_trips", "van_capacity")
 
 STAGES = {
@@ -149,7 +149,7 @@ class CapacityTest:
             least = {c["id"]: least_first_boxes(demand[c["id"]], self.inputs["products"], self.inputs["families"])
                      for c in customers if c["can_split"]}
             try:
-                r = solve_routes(customers, demand, travel, {**settings, "route_seconds": ROUTE_SECONDS}, None, least, late)
+                r = solve_routes(customers, demand, travel, settings, None, least, late, ROUTE_WORK)
             except PlanError:
                 r = None
             self.tried[key] = None if r is None or r["unserved"] else r
@@ -245,11 +245,12 @@ class CapacityTest:
     def one_more(self, settings: dict, now: dict) -> list[dict]:
         """What one more of each resource adds, one at a time."""
         out = []
-        for key, name in (("max_packers", "One more packer"), ("bakers", "One more person loading the ovens"),
-                          ("croissant_ovens", "One more croissant oven"), ("bread_levels", "One more bread deck"),
-                          ("max_trips", "One more van trip")):
+        for keys, name in ((("max_packers",), "One more packer"), (("bakers",), "One more person loading the ovens"),
+                           (("croissant_ovens",), "One more croissant oven"), (("bread_levels",), "One more bread deck"),
+                           (("croissant_ovens", "bakers"), "One more croissant oven and person loading"),
+                           (("max_trips",), "One more van trip")):
             self.progress(f"Trying: {name.lower()}")
-            more = {**settings, key: int(settings[key]) + 1}
+            more = {**settings, **{k: int(settings[k]) + 1 for k in keys}}
             every = self.most(more, known=now["all"])
             out.append(dict(name=name, all=every,
                             make=self.most(more, van_limit=False, known=max(now["make"], every))))
