@@ -117,6 +117,9 @@ def plan_page() -> None:
     cols[4].metric("Stops", k["stops"])
     cols[5].metric("Boxes", k["boxes"])
 
+    if n := k.get("partial"):
+        st.error(f"{n} order{'s' * (n > 1)} can only be delivered in part. An expedite must bring the rest. It is baked and "
+                 "packed, ready for pick-up.")
     if plan["flags"]:
         st.subheader("Not delivered by the fleet")
         st.dataframe(reports.flags_table(plan), hide_index=True, width="stretch")
@@ -127,8 +130,8 @@ def plan_page() -> None:
     for x in k["stale"]:
         st.warning(f"Load {x['load']} ({x['family']}) waits {x['age']} min before leaving, over its freshness limit.")
 
-    if k.get("splits"):
-        st.subheader("Split orders")
+    if k.get("splits") or k.get("partial"):
+        st.subheader("Orders in two deliveries")
         st.dataframe(reports.splits_table(plan), hide_index=True, width="stretch")
     st.subheader("Trips")
     st.dataframe(reports.trips_table(plan), hide_index=True, width="stretch")
@@ -257,7 +260,7 @@ def customers_page() -> None:
             "window_open": st.column_config.TextColumn("From", default="02:00", required=True),
             "window_close": st.column_config.TextColumn("Until", default="06:30", required=True),
             "service_min": st.column_config.NumberColumn("Minutes at stop", min_value=0, default=5, required=True),
-            "can_split": st.column_config.CheckboxColumn("Can split", default=False, help="The order may come in two trips. "
+            "can_split": st.column_config.CheckboxColumn("Can split", default=False, help="The order may come in two deliveries. "
                                                          "The first brings at least half of every product."),
             "note": "Note", "lat": "Latitude", "lon": "Longitude"})
     if st.button("Save customers", type="primary"):
@@ -546,7 +549,9 @@ def settings_page() -> None:
         s["traffic"] = c.number_input("Traffic multiplier", 0.5, 4.0, float(s["traffic"]), 0.05, help="1.0 is an empty road.")
         s["buffer_min"] = c.number_input("Safety margin before each deadline (min)", 0, 120, s["buffer_min"])
         s["second_by"] = c.text_input("Second delivery by", s["second_by"], help="Deadline for the rest of a split order.")
-        s["car_after"] = c.text_input("Car deliveries possible from", s["car_after"])
+        s["allow_partial"] = c.checkbox("Allow partial deliveries", s["allow_partial"], help="Only for customers who accept split orders. "
+                                        "They get at least half of every product, and the rest is flagged for an expedite.")
+        s["car_after"] = c.text_input("Car and expedite possible from", s["car_after"])
         s["car_max_drive"] = c.number_input("Longest car drive (min)", 0, 120, s["car_max_drive"])
         s["route_seconds"] = c.number_input("Route solving time (s)", 1, 60, s["route_seconds"])
         s["bake_seconds"] = c.number_input("Bake solving time (s)", 2, 120, s["bake_seconds"])

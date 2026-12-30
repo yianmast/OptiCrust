@@ -20,6 +20,8 @@ from .core import SECOND, PlanError, parse_shift, parse_time
 
 DROP = 100_000       # serving a customer always beats any driving saved
 DROP_CAR = 90_000    # if someone must be left out, prefer one a car can reach
+PARTIAL = 10_000     # delivering only part of an order beats missing the customer, but nothing else
+PARTIAL_BOX = 20     # and as little as possible is left for the expedite
 TRIP_COST = 100      # do not add a trip that saves almost nothing
 VEHICLE_COST = 600   # another vehicle needs another driver: worth it from an hour of driving
 DRIVE_COST = 10      # per driving minute; elapsed minutes cost 1
@@ -39,7 +41,8 @@ def solve_routes(customers: list[dict], demand: dict, travel: list[list[int]], s
     settings["vehicles"] are the vehicles that may be used.
     ready[vehicle id, trip number] is the earliest departure of a trip, as reported by Stage 2.
     least_first has the smallest first delivery, in boxes, of each customer whose
-    order may be split. The rest then arrives on a later trip.
+    order may be split. The rest then arrives on another trip or, if the fleet has no
+    room and settings["allow_partial"] is on, must be expedited.
     late is what leaving a minute later is worth, against 10 for a minute of driving.
     work limits the search by effort instead of time, so that equal inputs give equal routes.
 
@@ -71,7 +74,8 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
     least_first = {k: v for k, v in (least_first or {}).items() if v < demand[k]["total_boxes"]}
     for c in customers:
         total = demand[c["id"]]["total_boxes"]
-        if max(least_first.get(c["id"], total), total - cap) > cap:
+        least = least_first.get(c["id"], total)
+        if least > cap or (total > 2 * cap and not settings["allow_partial"]):
             raise PlanError(f"{c['name']} needs {total} boxes but the largest vehicle holds {cap}. Allow split deliveries "
                             "for this customer, or divide the order across two customer entries.")
     buffer = int(settings["buffer_min"])
@@ -91,6 +95,7 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
             m.add(dep[r] >= dep[r - 1])
 
     arcs, cost, visits = [], [], []
+    partial, left = {}, {}
     for i, c in enumerate(customers, 1):
         total, service = demand[c["id"]]["total_boxes"], int(c["service_min"])
         close = parse_time(c["window_close"])
@@ -109,15 +114,25 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
             v["least"] = v["boxes"] = total
         one = made[0]
         cost.append((DROP_CAR if car_ok(c, travel[0][i], settings)[0] else DROP) * (1 - one["on"]))
-        if len(made) == 2:
-            two = made[1]
-            one["least"], two["least"] = least_first[c["id"]], 1
+        if c["id"] in least_first:
+            one["least"], most_left = least_first[c["id"]], total - least_first[c["id"]]
             one["boxes"] = m.new_int_var(one["least"], total, f"first_{c['id']}")
-            two["boxes"] = m.new_int_var(0, total - one["least"], f"second_{c['id']}")
-            m.add(one["boxes"] + two["boxes"] == total)
-            m.add(two["boxes"] >= two["on"])
-            m.add(two["boxes"] == 0).only_enforce_if(~two["on"])
-            m.add_implication(two["on"], one["on"])
+            rest = []
+            if len(made) == 2:
+                two = made[1]
+                two["least"] = 1
+                two["boxes"] = m.new_int_var(0, most_left, f"second_{c['id']}")
+                rest.append((two["on"], two["boxes"]))
+            if settings["allow_partial"]:       # the part nobody in the fleet can take
+                partial[c["id"]] = m.new_bool_var(f"partial_{c['id']}")
+                left[c["id"]] = m.new_int_var(0, most_left, f"left_{c['id']}")
+                rest.append((partial[c["id"]], left[c["id"]]))
+                cost.append(PARTIAL * partial[c["id"]] + PARTIAL_BOX * left[c["id"]])
+            m.add(one["boxes"] + sum(n for _, n in rest) == total)
+            m.add(sum(on for on, _ in rest) <= one["on"])       # one follow-up at most, and never alone
+            for on, n in rest:
+                m.add(n >= on)
+                m.add(n == 0).only_enforce_if(~on)
         for v in made:
             if v["hi"] < v["lo"] or v["least"] > cap:
                 m.add(v["on"] == 0)
@@ -132,7 +147,7 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
 
     live = [v for v in visits if "t" in v]
     if not live:
-        return {"trips": [], "unserved": [c["id"] for c in customers], "split": {}, "gap": 0, "values": None}
+        return {"trips": [], "unserved": [c["id"] for c in customers], "split": {}, "partial": {}, "gap": 0, "values": None}
     for v in live:
         out_drive, home_drive = travel[0][v["i"]], travel[v["i"]][0]
         for r in range(trips):
@@ -176,7 +191,7 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
     cost += [TRIP_COST * (1 - s) for s in skip]
     cost += [VEHICLE_COST * (1 - skip[r]) for r, (_, n) in enumerate(slots) if n == 0]
     m.add_circuit(arcs)
-    m.add(sum(demand[v["id"]]["total_boxes"] * v["on"] for v in live if not v["id"].endswith(SECOND))
+    m.add(sum(demand[v["id"]]["total_boxes"] * v["on"] for v in live if not v["id"].endswith(SECOND)) - sum(left.values())
           <= sum(c * (1 - s) for c, s in zip(caps, skip)))
     m.minimize(sum(cost) + sum(back) - sum(dep) - late * sum(dep))
 
@@ -220,4 +235,5 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
     values.update({k: where[v] for k, v in values.items() if k.startswith("trip_")})
     return {"trips": out, "unserved": [c["id"] for c in customers if c["id"] not in on], "values": values,
             "split": {k: solver.value(on[k]["boxes"]) for k in on if k + SECOND in on},
+            "partial": {k: solver.value(on[k]["boxes"]) for k, p in partial.items() if solver.value(p)},
             "gap": solver.objective_value - solver.best_objective_bound}

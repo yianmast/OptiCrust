@@ -49,16 +49,22 @@ def verify_plan(plan: dict) -> list[str]:
         for o in inp["orders"]:
             if o["customer_id"] == c and o["quantity"] > 0:
                 want[o["product_id"]] += o["quantity"]
-        two = c + "#2"
-        if Counter(carried[c]) + Counter(carried.get(two, {})) != want:
+        two, rest = c + "#2", c + "#x"
+        if Counter(carried[c]) + Counter(carried.get(two, {})) + Counter(carried.get(rest, {})) != want:
             bad.append(f"{cust[c]['name']} does not get what was ordered")
+        if rest in seen:
+            job, flag = jobs[trip_of[rest]], [f for f in plan["flags"] if f["customer"] == rest]
+            if not cust[c]["can_split"] or not s["allow_partial"] or two in seen or seen[rest] != 1:
+                bad.append(f"{cust[c]['name']} does not accept this partial delivery")
+            if job["kind"] != "car" or len(flag) != 1 or bake["trips"][trip_of[rest]]["depart"] > flag[0]["latest_leave"]:
+                bad.append(f"{cust[c]['name']} has a rest that is not flagged or not ready in time")
         if two in seen:
             if not cust[c]["can_split"] or seen[two] != 1:
                 bad.append(f"{cust[c]['name']} does not accept this split")
             if trip_of[two] == trip_of[c]:
                 bad.append(f"{cust[c]['name']} gets both deliveries on one trip")
-            if any(2 * carried[c].get(p, 0) < q for p, q in want.items()):
-                bad.append(f"{cust[c]['name']} gets less than half of a product first")
+        if any(2 * carried[c].get(p, 0) < q for p, q in want.items()):
+            bad.append(f"{cust[c]['name']} gets less than half of a product first")
         allowed = max(parse_time(cust[c]["window_close"]), parse_time(s["second_by"]))
         if parse_time(stop[c]["window_close"]) > parse_time(cust[c]["window_close"]) or (
                 two in seen and parse_time(stop[two]["window_close"]) > allowed):

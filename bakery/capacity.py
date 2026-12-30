@@ -94,7 +94,7 @@ class CapacityTest:
         for late in LATE if van_limit and not fitting else ():
             found = self._route(growth, demand, settings, late)
             if found:
-                everyone, parts, drive = _deliveries(found["split"], list(people.values()), demand, self.matrix,
+                everyone, parts, drive = _deliveries(found, list(people.values()), demand, self.matrix,
                                                      {**self.inputs, "settings": settings})
                 if self._bake(_jobs(found, [], parts, settings), everyone, drive, settings):
                     return True
@@ -150,7 +150,7 @@ class CapacityTest:
             least = {c["id"]: least_first_boxes(demand[c["id"]], self.inputs["products"], self.inputs["families"])
                      for c in customers if c["can_split"]}
             try:
-                r = solve_routes(customers, demand, travel, settings, None, least, late, ROUTE_WORK)
+                r = solve_routes(customers, demand, travel, {**settings, "allow_partial": False}, None, least, late, ROUTE_WORK)
             except PlanError:
                 r = None
             self.tried[key] = None if r is None or r["unserved"] else r
