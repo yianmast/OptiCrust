@@ -23,6 +23,7 @@ DEFAULT_SETTINGS = {
     "traffic": 1.3,
     "buffer_min": 10,
     "second_by": "10:00",
+    "allow_partial": True,
     "bread_start": "19:00",
     "croissant_start": "19:00",
     "croissant_ovens": 2,
@@ -119,6 +120,12 @@ def build_demand(customers: list[dict], orders: list[dict], products: list[dict]
 # The first must hold at least half of every product, so the shop can open with it.
 
 SECOND = "#2"        # added to the customer id for the second delivery
+EXPEDITE = "#x"      # added for the rest of an order that the fleet could not take
+
+
+def real_id(cid: str) -> str:
+    """The customer behind a delivery."""
+    return cid.removesuffix(SECOND).removesuffix(EXPEDITE)
 
 
 def _least(d: dict, products: list[dict], families: list[dict]) -> tuple[dict, dict]:

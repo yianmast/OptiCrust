@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 import plotly.graph_objects as go
 
-from .core import clock
+from .core import EXPEDITE, SECOND, clock
 
 # Colorblind-checked categorical colors; each product family keeps its own.
 FAMILY_COLOR = {"croissant": "#257de0", "loaf": "#f47230", "baguette": "#00b894"}
@@ -26,7 +26,32 @@ def _names(plan):
 
 
 def trip_label(plan: dict, r: int) -> str:
+<<<<<<< Updated upstream
     return "Car" if plan["jobs"][r]["kind"] == "car" else f"Trip {r + 1}"
+=======
+    job = plan["jobs"][r]
+    if job["kind"] == "car":
+        return _vehicle(job)
+    if len({j.get("vehicle") for j in plan["jobs"] if j["kind"] == "van"}) > 1:
+        return f"{job['vehicle_name']}, trip {job['number'] + 1}"
+    return f"Trip {r + 1}"
+
+
+def _vehicle(job: dict) -> str:
+    if job["kind"] != "car":
+        return job.get("vehicle_name", "Van")
+    rest = [c.endswith(EXPEDITE) for c in job["stops"]]
+    return "Expedite" if all(rest) else "Car and expedite" if any(rest) else "Car"
+
+
+def _loading(plan: dict, r: int) -> int:
+    return plan["jobs"][r].get("load_min", plan["inputs"]["settings"].get("load_min", 10))
+
+
+def unused_vehicles(plan: dict) -> list[str]:
+    used = {j.get("vehicle") for j in plan["jobs"]}
+    return [v["name"] for v in plan["inputs"]["settings"].get("vehicles", []) if v["id"] not in used]
+>>>>>>> Stashed changes
 
 
 def _span(load: dict) -> tuple[int, int]:
@@ -75,13 +100,15 @@ def clock_text(hhmm: str) -> str:
 
 
 def flags_table(plan: dict) -> pd.DataFrame:
-    cust = _names(plan)[0]
+    cust, prods, _ = _names(plan)
     return pd.DataFrame([{
         "Customer": cust[f["customer"]]["name"],
-        "What to do": (f"🚗 Take by car, leave {clock(f['latest_leave'])} at the latest" if f["car"]
+        "What to do": (f"🚨 Expedite the rest, leave {clock(f['latest_leave'])} at the latest" if f.get("expedite")
+                       else f"🚗 Take by car, leave {clock(f['latest_leave'])} at the latest" if f["car"]
                        else "⚠️ Not baked. Change the window, order or van hours"),
         "Drive from base (min)": f["drive_min"],
         "Boxes": plan["demand"][f["customer"]]["total_boxes"],
+        "Contents": _mix(plan["demand"][f["customer"]]["products"], prods),
     } for f in plan["flags"]])
 
 
@@ -92,9 +119,9 @@ def splits_table(plan: dict) -> pd.DataFrame:
     when = {c: a for j, t in zip(plan["jobs"], plan["bake"]["trips"]) for c, a in zip(j["stops"], t["arrive"])}
     rows = []
     for cid, c in cust.items():
-        if cid.endswith("#2") or cid + "#2" in cust:
+        if cid.endswith((SECOND, EXPEDITE)) or cid + SECOND in cust or cid + EXPEDITE in cust:
             d = plan["demand"][cid]
-            rows.append({"Delivery": c["name"], "On": trip_label(plan, trip[cid]), "Arrives": clock(when[cid]),
+            rows.append({"Delivery": c["name"], "On": trip_label(plan, trip[cid]), "Arrives": clock(when[cid]) if cid in when else f"By {clock_text(c['window_close'])}",
                          "Boxes": d["total_boxes"], "Contents": _mix(d["products"], prods)})
     return pd.DataFrame(sorted(rows, key=lambda r: r["Delivery"]))
 

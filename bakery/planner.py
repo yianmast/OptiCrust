@@ -6,7 +6,12 @@ import json
 from typing import Callable
 
 from .baking import solve_baking
+<<<<<<< Updated upstream
 from .core import SECOND, PlanError, build_demand, clock, least_first_boxes, parse_time, split_demand
+=======
+from .core import (CAR_LOAD_MIN, EXPEDITE, SECOND, PlanError, build_demand, clock, least_first_boxes, parse_time,
+                   real_id, split_demand)
+>>>>>>> Stashed changes
 from .routing import car_ok, solve_routes
 from .verify import verify_plan
 
@@ -38,8 +43,8 @@ def make_plan(inputs: dict, matrix: dict, progress: Callable[[str], None] = lamb
     for round_no in range(1, MAX_ROUNDS + 1):
         progress(f"Round {round_no}: planning routes")
         routes = solve_routes(customers, whole, travel, s, ready, least_first)
-        by_id, demand, drive = _deliveries(routes["split"], customers, whole, matrix, inputs)
-        flags = _flags(routes, by_id, matrix, s)
+        by_id, demand, drive = _deliveries(routes, customers, whole, matrix, inputs)
+        flags = _flags(routes, by_id, drive, s)
         jobs = _jobs(routes, flags, demand, s)
         if not jobs:
             raise PlanError("No customer can be reached with the current van hours and windows.")
@@ -72,18 +77,19 @@ def make_plan(inputs: dict, matrix: dict, progress: Callable[[str], None] = lamb
     return plan
 
 
-def _deliveries(split: dict, customers: list[dict], whole: dict, matrix: dict, inputs: dict) -> tuple:
-    """Customers, demand and drive times with each split order as two deliveries."""
+def _deliveries(routes: dict, customers: list[dict], whole: dict, matrix: dict, inputs: dict) -> tuple:
+    """Customers, demand and drive times with each split or partial order as two deliveries."""
     people, demand = {c["id"]: c for c in customers}, dict(whole)
-    for cid, boxes in split.items():
-        c, second = people[cid], cid + SECOND
+    parts = [(cid, n, SECOND, " (1st delivery)", " (2nd delivery)") for cid, n in routes["split"].items()]
+    parts += [(cid, n, EXPEDITE, " (partial)", " (rest)") for cid, n in routes["partial"].items()]
+    for cid, boxes, suffix, name1, name2 in parts:
+        c, second = people[cid], cid + suffix
         demand[cid], demand[second] = split_demand(whole[cid], boxes, inputs["products"], inputs["families"])
         close = max(c["window_close"], inputs["settings"]["second_by"], key=parse_time)
-        people[cid] = {**c, "name": c["name"] + " (1st delivery)"}
-        people[second] = {**c, "id": second, "name": c["name"] + " (2nd delivery)", "window_close": close}
+        people[cid] = {**c, "name": c["name"] + name1}
+        people[second] = {**c, "id": second, "name": c["name"] + name2, "window_close": close}
     keys = ["base", *people]
-    real = lambda k: k.removesuffix(SECOND)
-    drive = {(a, b): 0 if real(a) == real(b) else matrix[real(a), real(b)] for a in keys for b in keys if a != b}
+    drive = {(a, b): 0 if real_id(a) == real_id(b) else matrix[real_id(a), real_id(b)] for a in keys for b in keys if a != b}
     return people, demand, drive
 
 
@@ -92,8 +98,15 @@ def _pad(x: list[int], n: int) -> list[int]:
 
 
 def _flags(routes: dict, by_id: dict, matrix: dict, s: dict) -> list[dict]:
-    """Stops the van cannot make. Late windows close to base can go by car."""
+    """Stops the fleet cannot make. Late windows close to base can go by car.
+
+    The rest of a partial order always has to be expedited, however far it is.
+    """
     out = []
+    for cid in routes["partial"]:
+        rest = cid + EXPEDITE
+        out.append(dict(customer=rest, car=True, expedite=True, drive_min=matrix["base", rest],
+                        latest_leave=car_ok(by_id[rest], matrix["base", rest], s)[1]))
     for cid in routes["unserved"]:
         drive = matrix["base", cid]
         car, latest = car_ok(by_id[cid], drive, s)
@@ -115,7 +128,12 @@ def _jobs(routes, flags, demand, s) -> list[dict]:
                     job[field][k] = job[field].get(k, 0) + v
         job["total_boxes"] = sum(job["boxes"].values())
         if kind == "car":
+<<<<<<< Updated upstream
             job["depart"] = parse_time(s["car_after"])
+=======
+            leave = [f["latest_leave"] for f in car]
+            job.update(depart=min(parse_time(s["car_after"]), *leave), load_min=CAR_LOAD_MIN)
+>>>>>>> Stashed changes
         else:
             job["drive_min"] = t["drive_min"]
         jobs.append(job)
@@ -143,4 +161,5 @@ def _kpis(plan: dict) -> dict:
         last_back=max((t["back"] for t in bake["trips"] if t["back"] is not None), default=None),
         avg_age={f: round(t / n) for f, (n, t) in age.items()}, stale=stale,
         door_openings=len(bake["openings"]), splits=sum(c["id"].endswith(SECOND) for c in plan["deliveries"]),
+        partial=sum(c["id"].endswith(EXPEDITE) for c in plan["deliveries"]),
     )

@@ -216,3 +216,122 @@ def test_plans_saved_before_loading_times_still_open(store):
         del l["fill"], l["out"]
     del plan["bake"]["hands"]
     assert len(reports.loads_table(plan)) == 2 and len(reports.baker_sheet(plan)) and reports.timeline(plan, MONDAY).data
+<<<<<<< Updated upstream
+=======
+
+
+BIG = dict(id="V1", name="Big van", capacity=160, load_min=10, max_trips=2, usual=1)
+MINI = dict(id="V2", name="Mini van", capacity=60, load_min=5, max_trips=2, usual=0)
+
+
+def van_jobs(plan):
+    return [j for j in plan["jobs"] if j["kind"] == "van"]
+
+
+def test_only_the_big_van_by_default(store):
+    assert [v["name"] for v in store.inputs(MONDAY)["settings"]["vehicles"]] == ["Big van"]
+
+
+def test_second_vehicle_serves_what_one_cannot(store):
+    """Two 10-box shops, one trip, and vehicles for 10 boxes: one shop is left out until a second vehicle helps."""
+    orders = [dict(customer_id=c, product_id="BUTTER", quantity=200) for c in ("C05", "C12")]
+    small = {**BIG, "capacity": 10, "max_trips": 1}
+    assert len(plan_for(store, MONDAY, orders, fleet=[small])["flags"]) == 1
+    plan = plan_for(store, MONDAY, orders, fleet=[small, {**MINI, "capacity": 10, "max_trips": 1}])
+    assert plan["flags"] == [] and plan["checks"] == []
+    assert {j["vehicle"] for j in van_jobs(plan)} == {"V1", "V2"}
+    assert {reports.trip_label(plan, r) for r in range(2)} == {"Big van, trip 1", "Mini van, trip 1"}
+    assert len(reports.trips_table(plan)) == 2 and reports.timeline(plan, MONDAY).data
+
+
+def test_spare_vehicle_stays_home_and_does_not_make_the_plan_worse(store):
+    one, two = (plan_for(store, MONDAY + timedelta(days=5), fleet=f, route_seconds=10) for f in ([BIG], [BIG, MINI]))
+    assert two["checks"] == [] and two["flags"] == []
+    assert two["kpis"]["drive_min"] <= one["kpis"]["drive_min"] + 10
+    assert reports.unused_vehicles(two) == ["Mini van"]
+
+
+def test_big_day_uses_both_vehicles_within_their_size(store):
+    saturday = MONDAY + timedelta(days=5)
+    orders = [{**o, "quantity": o["quantity"] * 5 // 4 // 2 * 2} for o in store.orders(saturday)]
+    plan = plan_for(store, saturday, orders, fleet=[BIG, MINI], route_seconds=10)
+    assert plan["checks"] == [] and plan["flags"] == []
+    assert plan["kpis"]["boxes"] > 320 and plan["kpis"]["vehicles"] == 2
+    assert all(j["total_boxes"] <= {"V1": 160, "V2": 60}[j["vehicle"]] for j in van_jobs(plan))
+
+    wrong = copy.deepcopy(plan)
+    for j in van_jobs(wrong):
+        j["vehicle"] = "V2"
+    assert any("boxes" in x for x in verify_plan(wrong))
+
+
+def test_split_order_can_use_two_vehicles(store):
+    orders = [dict(customer_id="C01", product_id=p, quantity=q) for p, q in (("BUTTER", 300), ("SOUR", 40))]     # 20 boxes
+    fleet = [{**BIG, "capacity": 12, "max_trips": 1}, {**MINI, "capacity": 12, "max_trips": 1}]
+    plan = plan_for(store, MONDAY, orders, fleet=fleet)
+    assert plan["flags"] == [] and plan["checks"] == [] and plan["kpis"]["splits"] == 1
+    at = {c: a for j, t in zip(plan["jobs"], plan["bake"]["trips"]) for c, a in zip(j["stops"], t["arrive"])}
+    assert at["C01#2"] >= at["C01"] + 5
+
+
+def test_vehicle_choice_is_saved_per_day():
+    st = Store()
+    st.save_day_vehicles(MONDAY, ["V1", "V2"])
+    assert [v["id"] for v in st.day_vehicles(MONDAY)] == ["V1", "V2"]
+    assert [v["id"] for v in st.day_vehicles(MONDAY + timedelta(days=1))] == ["V1"]
+    st.save_vehicles([v for v in st.vehicles() if v["id"] == "V1"])         # the mini van is sold
+    assert [v["id"] for v in st.day_vehicles(MONDAY)] == ["V1"]
+
+
+def test_older_database_keeps_its_van(tmp_path):
+    import json
+
+    import sqlalchemy as sa
+
+    from bakery.store import settings_t, vehicles_t
+    url = f"sqlite:///{(tmp_path / 'old.db').as_posix()}"
+    st = Store(url)
+    with st.engine.begin() as con:
+        con.execute(sa.delete(vehicles_t))
+        con.execute(sa.update(settings_t).values(body=json.dumps({"van_capacity": 99, "load_min": 7, "max_trips": 3})))
+    first = Store(url).vehicles()[0]
+    assert (first["capacity"], first["load_min"], first["max_trips"]) == (99, 7, 3)
+
+
+def test_partial_delivery_instead_of_a_missed_customer(store):
+    """Two 10-box orders, one trip and room for 16: both shops open with bread, and the rest is expedited."""
+    orders = [dict(customer_id=c, product_id=p, quantity=q) for c in ("C01", "C03") for p, q in (("BUTTER", 160), ("SOUR", 16))]
+    small = {**BIG, "capacity": 16, "max_trips": 1}
+    plan = plan_for(store, MONDAY, orders, fleet=[small])
+    assert plan["checks"] == [] and plan["kpis"]["partial"] == 1 and plan["kpis"]["stops"] == 2
+    (flag,) = plan["flags"]
+    cid, rest = flag["customer"].removesuffix("#x"), flag["customer"]
+    assert flag["expedite"] and plan["demand"][rest]["total_boxes"] == 4        # 20 ordered, 16 fit
+    for p, q in (("BUTTER", 160), ("SOUR", 16)):
+        first = plan["demand"][cid]["products"][p]
+        assert 2 * first >= q and first + plan["demand"][rest]["products"].get(p, 0) == q
+    # the rest is baked too, and ready before the expedite has to leave
+    assert sum(x["units"] for x in plan["bake"]["loads"]) == 2 * 176
+    assert plan["jobs"][-1]["stops"] == [rest] and plan["bake"]["trips"][-1]["depart"] <= flag["latest_leave"]
+    assert "Expedite the rest" in reports.flags_table(plan)["What to do"][0]
+    assert len(reports.splits_table(plan)) == 2 and reports.trip_label(plan, 1) == "Expedite"
+    assert len(reports.baker_sheet(plan)) and reports.timeline(plan, MONDAY).data
+
+    broken = copy.deepcopy(plan)
+    broken["flags"] = []
+    assert any("not flagged" in x for x in verify_plan(broken))
+
+
+@pytest.mark.parametrize("change", [dict(can_split=0), dict(allow_partial=False)])
+def test_no_partial_delivery_without_permission(store, change):
+    orders = [dict(customer_id=c, product_id="BUTTER", quantity=200) for c in ("C01", "C03")]
+    plan = plan_for(store, MONDAY, orders, fleet=[{**BIG, "capacity": 16, "max_trips": 1}], **change)
+    assert plan["checks"] == [] and plan["kpis"]["partial"] == 0
+    assert plan["kpis"]["stops"] == 1 and len(plan["flags"]) == 1
+
+
+def test_another_trip_is_better_than_an_expedite(store):
+    orders = [dict(customer_id=c, product_id="BUTTER", quantity=200) for c in ("C01", "C03")]
+    plan = plan_for(store, MONDAY, orders, fleet=[{**BIG, "capacity": 16}])
+    assert plan["flags"] == [] and plan["kpis"]["partial"] == 0 and plan["kpis"]["trips"] == 2
+>>>>>>> Stashed changes
