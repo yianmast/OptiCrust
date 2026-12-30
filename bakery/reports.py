@@ -11,7 +11,7 @@ from .core import clock
 
 # Colorblind-checked categorical colors; each product family keeps its own.
 FAMILY_COLOR = {"croissant": "#257de0", "loaf": "#f47230", "baguette": "#00b894"}
-TRIP_COLOR = ["#257de0", "#f47230", "#00b894"]
+TRIP_COLOR = ["#257de0", "#f47230", "#00b894", "#0e3d7e"]
 VAN_COLOR = "#8a8a8a"
 HANDS_COLOR = "#c2c2c2"
 NEUTRAL = "#a3a9a5"
@@ -26,7 +26,25 @@ def _names(plan):
 
 
 def trip_label(plan: dict, r: int) -> str:
-    return "Car" if plan["jobs"][r]["kind"] == "car" else f"Trip {r + 1}"
+    job = plan["jobs"][r]
+    if job["kind"] == "car":
+        return "Car"
+    if len({j.get("vehicle") for j in plan["jobs"] if j["kind"] == "van"}) > 1:
+        return f"{job['vehicle_name']}, trip {job['number'] + 1}"
+    return f"Trip {r + 1}"
+
+
+def _vehicle(job: dict) -> str:
+    return "Car" if job["kind"] == "car" else job.get("vehicle_name", "Van")
+
+
+def _loading(plan: dict, r: int) -> int:
+    return plan["jobs"][r].get("load_min", plan["inputs"]["settings"].get("load_min", 10))
+
+
+def unused_vehicles(plan: dict) -> list[str]:
+    used = {j.get("vehicle") for j in plan["jobs"]}
+    return [v["name"] for v in plan["inputs"]["settings"].get("vehicles", []) if v["id"] not in used]
 
 
 def _span(load: dict) -> tuple[int, int]:
@@ -45,7 +63,7 @@ def _mix(products: dict, names: dict) -> str:
 def trips_table(plan: dict) -> pd.DataFrame:
     rows = []
     for r, (j, t) in enumerate(zip(plan["jobs"], plan["bake"]["trips"])):
-        rows.append({"Trip": trip_label(plan, r), "Leaves": clock(t["depart"]),
+        rows.append({"Trip": trip_label(plan, r), "Vehicle": _vehicle(j), "Leaves": clock(t["depart"]),
                      "Back": "" if t["back"] is None else clock(t["back"]),
                      "Stops": len(j["stops"]), "Boxes": j["total_boxes"],
                      "Driving (min)": j.get("drive_min")})
@@ -112,9 +130,8 @@ def baker_sheet(plan: dict) -> pd.DataFrame:
         rows.append((p["start"], 2, "Pack", f"Packer {p['packer']}",
                      f"{p['units']} {fams[p['family']].lower()} from load {p['load']} for "
                      f"{trip_label(plan, p['trip']).lower()} (done {clock(p['end'])})"))
-    load = plan["inputs"]["settings"]["load_min"]
     for r, (j, t) in enumerate(zip(plan["jobs"], plan["bake"]["trips"])):
-        rows.append((t["depart"] - load, 3, "Load vehicle", trip_label(plan, r), f"{j['total_boxes']} boxes"))
+        rows.append((t["depart"] - _loading(plan, r), 3, "Load vehicle", trip_label(plan, r), f"{j['total_boxes']} boxes"))
         rows.append((t["depart"], 4, "Leaves", trip_label(plan, r), f"{len(j['stops'])} stops"))
     rows.sort(key=lambda x: (x[0], x[1], x[3]))
     return pd.DataFrame([(clock(a), b, c, d) for a, _, b, c, d in rows], columns=["Time", "Action", "Where", "What"])
@@ -155,7 +172,7 @@ def packer_sheet(plan: dict, packer: int) -> pd.DataFrame:
         "Contents": _mix(p.get("products") or load[p["load"]]["products"], prods),
         "Taken from": f"{slot_label(load[p['load']])}, out at {clock(_span(load[p['load']])[1])}",
         "For": trip_label(plan, p["trip"]),
-        "Vehicle loads at": clock(plan["bake"]["trips"][p["trip"]]["depart"] - plan["inputs"]["settings"]["load_min"]),
+        "Vehicle loads at": clock(plan["bake"]["trips"][p["trip"]]["depart"] - _loading(plan, p["trip"])),
     } for p in _packing_tasks(plan) if p["packer"] == packer])
 
 
@@ -191,9 +208,7 @@ def timeline(plan: dict, day: date, packers_only: bool = False) -> go.Figure:
     rows = ([f"Croissant oven {i + 1}" for i in range(s["croissant_ovens"])]
             + [f"Bread deck {i + 1}" for i in range(s["bread_levels"])]
             + [f"Oven person {i + 1}" for i in range(max((h["baker"] for h in bake.get("hands", [])), default=0))]
-            + [f"Packer {i + 1}" for i in range(bake["packers"])] + ["Van"])
-    if any(j["kind"] == "car" for j in plan["jobs"]):
-        rows.append("Car")
+            + [f"Packer {i + 1}" for i in range(bake["packers"])] + list(dict.fromkeys(_vehicle(j) for j in plan["jobs"])))
     if packers_only:
         rows = [x for x in rows if x.startswith("Packer")]
     bars: dict[str, list] = {}
@@ -216,8 +231,8 @@ def timeline(plan: dict, day: date, packers_only: bool = False) -> go.Figure:
             (f"Packer {p['packer']}", p["start"], p["end"],
              f"<b>Pack</b> {p['units']} {fams[p['family']].lower()}<br>{trip_label(plan, p['trip'])}, load {p['load']}"))
     for r, (j, t) in enumerate(zip(plan["jobs"], bake["trips"])):
-        name = "Car" if j["kind"] == "car" else "Van"
-        a = t["depart"] - s["load_min"]
+        name = _vehicle(j)
+        a = t["depart"] - _loading(plan, r)
         z = t["depart"] if t["back"] is None else t["back"]
         bars.setdefault("van", []).append(
             (name, a, z, f"<b>{trip_label(plan, r)}</b>: {len(j['stops'])} stops, {j['total_boxes']} boxes<br>"

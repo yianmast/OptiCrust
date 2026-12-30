@@ -15,9 +15,6 @@ DEFAULT_SETTINGS = {
     "depot_address": "2256 N Elston Ave, Chicago, IL",
     "depot_lat": 41.922651,
     "depot_lon": -87.67411,
-    "van_capacity": 160,
-    "load_min": 10,
-    "max_trips": 2,
     "first_departure": "00:00",
     "last_return": "12:00",
     "traffic": 1.3,
@@ -35,6 +32,14 @@ DEFAULT_SETTINGS = {
     "route_seconds": 10,
     "bake_seconds": 12,
 }
+
+# Vehicles the bakery owns. "usual" ones are available every day unless the day says otherwise.
+# At plan time the chosen vehicles travel with the settings, as settings["vehicles"].
+DEFAULT_VEHICLES = [
+    dict(id="V1", name="Big van", capacity=160, load_min=10, max_trips=2, usual=1),
+    dict(id="V2", name="Mini van", capacity=60, load_min=5, max_trips=2, usual=0),
+]
+CAR_LOAD_MIN = 10       # loading time for orders taken by car
 
 # A "family" is what may share a box. Croissant flavors may also share an oven;
 # a bread deck takes one product. fill_min and empty_min are loading and unloading.

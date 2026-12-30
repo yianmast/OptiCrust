@@ -18,7 +18,7 @@ def app(monkeypatch):
 def test_make_a_plan_and_see_it(app):
     next(b for b in app.button if b.label == "Make plan").click().run()
     assert not app.exception
-    assert [m.label for m in app.metric][:2] == ["Baking starts", "Van leaves"]
+    assert [m.label for m in app.metric][:2] == ["Baking starts", "First departure"]
     assert not app.error
     for name in ("routes_page", "bake_page", "packers_page"):    # the same visitor opens the plan's pages
         source = Path(APP).read_text(encoding="utf-8")
@@ -29,7 +29,7 @@ def test_make_a_plan_and_see_it(app):
         assert not at.exception and not at.info
 
 
-@pytest.mark.parametrize("name", ["orders_page", "customers_page", "routes_page", "bake_page", "packers_page", "capacity_page", "settings_page"])
+@pytest.mark.parametrize("name", ["orders_page", "customers_page", "fleet_page", "routes_page", "bake_page", "packers_page", "capacity_page", "settings_page"])
 def test_pages_open(monkeypatch, name):
     monkeypatch.setenv("DEMO_MODE", "1")
     source = Path(APP).read_text(encoding="utf-8")
@@ -83,8 +83,33 @@ def test_capacity_page_runs(monkeypatch):
     at = AppTest.from_string(source, default_timeout=150)
     at.session_state["store"] = store
     at.run()
-    next(n for n in at.number_input if n.label == "Boxes per trip").set_value(200)
+    next(n for n in at.number_input if n.label == "Croissant ovens").set_value(3)
     next(b for b in at.button if b.label == "Run the test").click().run()
     assert not at.exception and not at.error
     assert "Most with your changes" in [m.label for m in at.metric]
-    assert len(at.dataframe) == 3
+    assert len(at.dataframe) == 4      # the what-if fleet and three results
+
+
+def test_fleet_edits_and_daily_choice(app, monkeypatch):
+    import pandas as pd
+    source = Path(APP).read_text(encoding="utf-8")
+    ns = {"__file__": APP, "__name__": "app_under_test"}
+    exec(compile(source[:source.index("st.navigation([")], APP, "exec"), ns)
+    store = app.session_state["store"]
+    old = store.vehicles()
+    assert ns["clean_fleet"](pd.DataFrame(old)) == old
+    new = dict(id=None, name="Cargo bike", capacity=8, load_min=3, max_trips=4, usual=None)
+    store.save_vehicles(ns["clean_fleet"](pd.DataFrame([*old, new])))
+    assert store.vehicles()[-1]["id"] == "V3"
+    for bad in ([{**old[0], "usual": 0}], [old[0], {**old[1], "name": "big van"}], [{**old[0], "capacity": None}]):
+        with pytest.raises(ns["PlanError"]):
+            ns["clean_fleet"](pd.DataFrame(bad))
+
+    app.run()
+    pick = app.multiselect[0]
+    assert pick.value == ["V1"]
+    pick.set_value(["V1", "V3"]).run()
+    assert not app.exception
+    assert [v["id"] for v in store.day_vehicles(app.session_state["day"])] == ["V1", "V3"]
+    app.multiselect[0].set_value([]).run()
+    assert not app.exception and "Choose at least one vehicle." in [w.value for w in app.warning]

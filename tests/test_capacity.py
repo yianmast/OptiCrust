@@ -13,6 +13,8 @@ DAY = date(2027, 1, 7)      # a Thursday
 def set_up(customers=None, **settings):
     store = Store()
     inp = store.inputs(DAY)
+    if "van_capacity" in settings:
+        inp["settings"]["vehicles"][0]["capacity"] = settings.pop("van_capacity")
     inp["settings"].update({"bake_seconds": 8, "route_seconds": 5, **settings})
     if customers:
         inp["orders"] = [o for o in inp["orders"] if o["customer_id"] in customers]
@@ -36,9 +38,11 @@ def test_the_van_limits_and_more_equipment_never_hurts():
     now = test.run(s, "Now")
     assert 100 <= now["all"] < TOP and min(now["stages"], key=now["stages"].get) == "van"
     assert test.all_boxes(now["all"]) <= 80
-    more = test.one_more(s, now)
+    mini = dict(id="V2", name="Mini van", capacity=60, load_min=5, max_trips=2, usual=0)
+    more = test.one_more(s, now, [mini])
+    assert next(m for m in more if m["name"] == "Add vehicle: Mini van")["all"] > now["all"]
     assert all(m["all"] >= now["all"] and m["make"] >= now["make"] for m in more)
-    bigger = {**s, "van_capacity": 80}
+    bigger = {**s, "vehicles": [{**s["vehicles"][0], "capacity": 80}]}
     assert more_or_equal(bigger, s) and not more_or_equal(s, bigger)
     assert test.run(bigger, "New", now)["all"] > now["all"]
 

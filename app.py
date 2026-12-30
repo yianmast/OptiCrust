@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from bakery import reports
-from bakery.capacity import KNOBS, STAGES, TOP, CapacityTest, more_or_equal
+from bakery.capacity import KNOBS, STAGES, TOP, CapacityTest, more_or_equal, set_up_key
 from bakery.core import WEEKDAYS, PlanError, clock, parse_time
 from bakery.planner import input_hash, make_plan
 from bakery.store import Store
@@ -66,7 +67,7 @@ def need_plan(here: bool = False) -> bool:
         st.info(f"There is no plan for {day:%A, %B %d} yet." + ("" if here else " Make one on the Plan page."))
         return False
     if plan["input_hash"] != input_hash(store.inputs(day)):
-        st.warning("Orders, customers or settings changed after this plan was made. Make a new plan to include them.")
+        st.warning("Orders, customers, vehicles or settings changed after this plan was made. Make a new plan to include them.")
     return True
 
 
@@ -74,6 +75,15 @@ def need_plan(here: bool = False) -> bool:
 def plan_page() -> None:
     st.title(f"Plan for {day:%A, %B %d}")
     flash()
+    fleet = {v["id"]: v for v in store.vehicles()}
+    picked = f"vehicles_{day}"
+    st.multiselect("Vehicles available", list(fleet), [v["id"] for v in store.day_vehicles(day)], key=picked,
+                   format_func=lambda i: f"{fleet[i]['name']} ({fleet[i]['capacity']} boxes)", placeholder="Choose at least one",
+                   help="For this day only. Add vehicles on the Fleet page.",
+                   on_change=lambda: st.session_state[picked] and store.save_day_vehicles(day, st.session_state[picked]))
+    if not st.session_state[picked]:
+        st.warning("Choose at least one vehicle.")
+        return
     inputs = store.inputs(day)
     if st.button("Make plan", type="primary", disabled=not inputs["orders"]):
         try:
@@ -101,17 +111,19 @@ def plan_page() -> None:
         st.warning("The road service was unavailable, so some drive times are rough estimates.")
     cols = st.columns(6)
     cols[0].metric("Baking starts", clock(k["bake_start"]))
-    cols[1].metric("Van leaves", "–" if k["first_depart"] is None else clock(k["first_depart"]))
-    cols[2].metric("Van back", "–" if k["last_back"] is None else clock(k["last_back"]))
+    cols[1].metric("First departure", "–" if k["first_depart"] is None else clock(k["first_depart"]))
+    cols[2].metric("Last return", "–" if k["last_back"] is None else clock(k["last_back"]))
     cols[3].metric("Packers", k["packers"])
-    cols[4].metric("Van stops", k["stops"])
+    cols[4].metric("Stops", k["stops"])
     cols[5].metric("Boxes", k["boxes"])
 
     if plan["flags"]:
-        st.subheader("Not on the van")
+        st.subheader("Not delivered by the fleet")
         st.dataframe(reports.flags_table(plan), hide_index=True, width="stretch")
     else:
-        st.success("Every customer is on the van and inside their window.")
+        st.success("Every customer is served inside their window.")
+    if spare := reports.unused_vehicles(plan):
+        st.info("Not needed for this plan: " + ", ".join(spare) + ".")
     for x in k["stale"]:
         st.warning(f"Load {x['load']} ({x['family']}) waits {x['age']} min before leaving, over its freshness limit.")
 
@@ -281,6 +293,52 @@ def clean_customers(df: pd.DataFrame, old: dict[str, dict]) -> list[dict]:
     return rows
 
 
+# ---- Fleet ------------------------------------------------------------------------
+def fleet_page() -> None:
+    st.title("Fleet")
+    flash()
+    st.caption("Add a vehicle in the empty last row. Every vehicle needs its own driver. Vehicles marked as usual are "
+               "available every day; you can change that for a single day on the Plan page.")
+    out = st.data_editor(
+        pd.DataFrame(store.vehicles()).astype({"usual": bool}), hide_index=True, num_rows="dynamic", width="stretch",
+        key="fleet", column_order=["name", "capacity", "load_min", "max_trips", "usual"], column_config={
+            "name": st.column_config.TextColumn("Name", required=True),
+            "capacity": num("Boxes it holds"),
+            "load_min": st.column_config.NumberColumn("Minutes to load", min_value=0, step=1, default=10, required=True),
+            "max_trips": st.column_config.NumberColumn("Most trips per day", min_value=1, max_value=6, step=1, default=2,
+                                                       required=True),
+            "usual": st.column_config.CheckboxColumn("Usual", default=False)})
+    if st.button("Save fleet", type="primary"):
+        try:
+            rows = clean_fleet(out)
+        except PlanError as e:
+            st.error(str(e))
+        else:
+            store.save_vehicles(rows)
+            for key in [k for k in st.session_state if str(k).startswith("vehicles_")]:
+                del st.session_state[key]
+            done("Fleet saved.")
+
+
+def clean_fleet(df: pd.DataFrame) -> list[dict]:
+    ids = [int(str(i)[1:]) for i in df["id"].dropna() if re.fullmatch(r"V\d+", str(i))]
+    next_id, rows = max(ids, default=0) + 1, []
+    for r in df.to_dict("records"):
+        r = {k: (None if pd.isna(v) else v) for k, v in r.items()}
+        name = str(r["name"] or "").strip()
+        if not name or r["capacity"] is None or r["load_min"] is None or r["max_trips"] is None:
+            raise PlanError("Every vehicle needs a name, a size, a loading time and a number of trips.")
+        if not r["id"]:
+            r["id"], next_id = f"V{next_id}", next_id + 1
+        rows.append(dict(id=r["id"], name=name, capacity=int(r["capacity"]), load_min=int(r["load_min"]),
+                         max_trips=int(r["max_trips"]), usual=int(bool(r["usual"]))))
+    if len({x["name"].lower() for x in rows}) < len(rows):
+        raise PlanError("Two vehicles have the same name.")
+    if not any(x["usual"] for x in rows):
+        raise PlanError("Mark at least one vehicle as usual.")
+    return rows
+
+
 # ---- Routes -----------------------------------------------------------------------
 @st.cache_data(ttl=86400, show_spinner="Loading roads")
 def road(points: tuple) -> list:
@@ -342,7 +400,7 @@ def packers_page() -> None:
         tab.download_button("Download schedule", sheet.to_csv(index=False), f"packer_{n}_{day}.csv", "text/csv",
                             key=f"packer{n}")
     st.subheader("Boxes for each customer")
-    st.caption("The last stop is first, so its boxes go to the back of the van.")
+    st.caption("The last stop is first, so its boxes go in the vehicle first.")
     for r, tab in enumerate(st.tabs([reports.trip_label(plan, r) for r in range(len(plan["jobs"]))])):
         sheet = reports.packing_list(plan, r)
         tab.dataframe(sheet, hide_index=True, width="stretch")
@@ -361,13 +419,24 @@ def capacity_page() -> None:
     s = inputs["settings"]
     st.subheader("What if you had")
     labels = {"max_packers": "Packers", "bakers": "People loading ovens", "croissant_ovens": "Croissant ovens",
-              "bread_levels": "Bread decks", "max_trips": "Van trips", "van_capacity": "Boxes per trip"}
+              "bread_levels": "Bread decks"}
     whatif = dict(s)
     for col, key in zip(st.columns(len(KNOBS)), KNOBS):
-        whatif[key] = col.number_input(labels[key], 1, 1000 if key == "van_capacity" else 30, int(s[key]),
-                                       step=10 if key == "van_capacity" else 1, key=f"cap_{key}_{s[key]}",
+        whatif[key] = col.number_input(labels[key], 1, 30, int(s[key]), key=f"cap_{key}_{s[key]}",
                                        help=f"You have {s[key]} now.")
-    changed = any(whatif[k] != s[k] for k in KNOBS)
+    fleet = store.vehicles()
+    now_ids = [v["id"] for v in s["vehicles"]]
+    table = st.data_editor(
+        pd.DataFrame([{"Use": v["id"] in now_ids, "Vehicle": v["name"], "Boxes": v["capacity"], "Trips": v["max_trips"]}
+                      for v in fleet]), hide_index=True, disabled=["Vehicle"], key=f"cap_fleet_{day}_{input_hash({'v': fleet, 'n': now_ids})}",
+        column_config={"Boxes": num("Boxes"), "Trips": num("Most trips")})
+    st.caption("Try other vehicles, sizes or trips. This does not change your fleet.")
+    whatif["vehicles"] = [{**v, "capacity": int(row["Boxes"]), "max_trips": int(row["Trips"])}
+                          for v, row in zip(fleet, table.to_dict("records")) if row["Use"]]
+    if not whatif["vehicles"]:
+        st.warning("Choose at least one vehicle.")
+        return
+    changed = set_up_key(whatif) != set_up_key(s)
     base_key = input_hash(inputs)
     saved = st.session_state.setdefault("capacity", {})
     if st.button("Run the test", type="primary"):
@@ -381,10 +450,10 @@ def capacity_page() -> None:
                     test = CapacityTest(inputs, matrix, say)
                     now = test.run(s, "Now")
                     saved.clear()
-                    saved.update(key=base_key, test=test, now=now, more=test.one_more(s, now) if now["all"] else [])
+                    saved.update(key=base_key, test=test, now=now, more=test.one_more(s, now, [v for v in fleet if v["id"] not in now_ids]) if now["all"] else [])
                 test = saved["test"]
                 test.progress = say
-                saved["knobs"] = tuple(whatif[k] for k in KNOBS)
+                saved["knobs"] = set_up_key(whatif)
                 saved["new"] = test.run(whatif, "With your changes",
                                         saved["now"] if more_or_equal(whatif, s) else None) if changed else None
                 status.update(label="Test done", state="complete", expanded=False)
@@ -394,7 +463,7 @@ def capacity_page() -> None:
     if saved.get("key") != base_key:
         st.info("Run the test to see the most you can bake, pack and deliver.")
         return
-    if saved["knobs"] != tuple(whatif[k] for k in KNOBS):
+    if saved["knobs"] != set_up_key(whatif):
         st.warning("You changed the set-up. Run the test again to update the results.")
     show_capacity(saved, inputs)
 
@@ -450,7 +519,7 @@ def show_capacity(saved: dict, inputs: dict) -> None:
         st.dataframe(pd.DataFrame([{"Change": m["name"], "Extra boxes delivered": extra(m["all"], now["all"]),
                                     "Extra boxes baked and packed": extra(m["make"], now["make"])}
                                    for m in saved["more"]]), hide_index=True, width="stretch")
-        st.caption(f"Compared with your set-up now. Without the van limit you could bake and pack "
+        st.caption(f"Compared with your set-up now. Without the vehicle limit you could bake and pack "
                    f"{size(now['make'])} boxes in time for today's departures.")
     st.caption("Results are the least you can expect, in steps of 5%. The full planner may fit slightly more.")
 
@@ -462,10 +531,7 @@ def settings_page() -> None:
     s = store.settings()
     with st.form("settings"):
         a, b, c = st.columns(3)
-        a.subheader("Van")
-        s["van_capacity"] = a.number_input("Boxes it holds", 1, 1000, s["van_capacity"])
-        s["load_min"] = a.number_input("Minutes to load", 0, 120, s["load_min"])
-        s["max_trips"] = a.number_input("Most trips per day", 1, 6, s["max_trips"])
+        a.subheader("Delivery hours")
         s["first_departure"] = a.text_input("Earliest departure", s["first_departure"])
         s["last_return"] = a.text_input("Latest return", s["last_return"])
         b.subheader("Bakery")
@@ -535,6 +601,7 @@ st.navigation([
     st.Page(plan_page, title="Plan", icon=":material/event_available:", default=True),
     st.Page(orders_page, title="Orders", icon=":material/receipt_long:", url_path="orders"),
     st.Page(customers_page, title="Customers", icon=":material/storefront:", url_path="customers"),
+    st.Page(fleet_page, title="Fleet", icon=":material/local_shipping:", url_path="fleet"),
     st.Page(routes_page, title="Routes", icon=":material/map:", url_path="routes"),
     st.Page(bake_page, title="Bake schedule", icon=":material/bakery_dining:", url_path="bake"),
     st.Page(packers_page, title="Packers", icon=":material/package_2:", url_path="packers"),

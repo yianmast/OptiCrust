@@ -26,14 +26,14 @@ LOOK_AHEAD = 30      # sizes to try beyond the first failure
 PLENTY = 40          # "as many as needed", to look at one stage by itself
 ROUTE_WORK = 0.3     # solver effort per route search; fixed effort makes runs repeatable
 LATE = (0, 10, 40)       # look for short routes, and for routes that give the bakery more time
-KNOBS = ("max_packers", "bakers", "croissant_ovens", "bread_levels", "max_trips", "van_capacity")
+KNOBS = ("max_packers", "bakers", "croissant_ovens", "bread_levels")       # and settings["vehicles"]
 
 STAGES = {
     "croissant_ovens": "Croissant ovens",
     "bread_levels": "Bread decks",
     "bakers": "People loading the ovens",
     "max_packers": "Packers",
-    "van": "Van",
+    "van": "Vehicles",
 }
 
 
@@ -77,7 +77,7 @@ class CapacityTest:
 
     def works(self, growth: dict[str, int], settings: dict, van_limit: bool = True) -> bool:
         """Is there a complete schedule for orders of this size? Without van_limit, any load fits the van."""
-        key = (tuple(sorted(growth.items())), tuple(settings[k] for k in KNOBS), van_limit)
+        key = (tuple(sorted(growth.items())), set_up_key(settings), van_limit)
         if key not in self.memo:
             self.memo[key] = self._works(growth, settings, van_limit)
         return self.memo[key]
@@ -102,20 +102,22 @@ class CapacityTest:
 
     @staticmethod
     def _over(demand, settings) -> bool:
-        return sum(d["total_boxes"] for d in demand.values()) > int(settings["van_capacity"]) * int(settings["max_trips"])
+        return sum(d["total_boxes"] for d in demand.values()) > sum(int(v["capacity"]) * int(v["max_trips"])
+                                                                     for v in settings["vehicles"])
 
     @staticmethod
     def _fits(trips, demand, settings) -> bool:
-        return all(sum(demand[c]["total_boxes"] for c in t["stops"]) <= int(settings["van_capacity"]) for t in trips)
+        cap = {v["id"]: int(v["capacity"]) for v in settings["vehicles"]}
+        return all(sum(demand[c]["total_boxes"] for c in t["stops"]) <= cap[t["vehicle"]] for t in trips)
 
     # ---- routes ------------------------------------------------------------------
     def library(self, settings: dict) -> tuple[list, int]:
-        """Stop orders for this van, and how far the van alone lets all orders grow."""
-        cap, trips = int(settings["van_capacity"]), int(settings["max_trips"])
-        if (cap, trips) in self.libraries:
-            return self.libraries[cap, trips]
-        # stop orders with fewer trips stay valid when more are allowed
-        smaller = [v for k, v in self.libraries.items() if k[0] <= cap and k[1] <= trips]
+        """Stop orders for this fleet, and how far the vehicles alone let all orders grow."""
+        key = fleet_key(settings)
+        if key in self.libraries:
+            return self.libraries[key]
+        # stop orders found for a smaller fleet stay valid for a larger one
+        smaller = [v for k, v in self.libraries.items() if _fleet_covers(key, k)]
         known = [t for lib, _ in smaller for t in lib]
 
         def ok(pct):
@@ -125,7 +127,7 @@ class CapacityTest:
                 return False
             if any(self._fits(t, demand, settings) for t in known):
                 return True
-            self.progress(f"Finding routes for {pct}% of the orders, up to {trips} trips")
+            self.progress(f"Finding routes for {pct}% of the orders with {len(key)} vehicle{'s' * (len(key) > 1)}")
             some = False
             for late in LATE:
                 found = self._route(growth, demand, settings, late)
@@ -135,13 +137,12 @@ class CapacityTest:
             return some
 
         best = self._largest(ok, max((n for _, n in smaller), default=0), look_ahead=0)
-        self.libraries[cap, trips] = (known, best)
-        return self.libraries[cap, trips]
+        self.libraries[key] = (known, best)
+        return self.libraries[key]
 
     def _route(self, growth, demand, settings, late: int) -> dict | None:
         """Routes that miss nobody. Remembered, since ovens and staff do not change them."""
-        van = ("van_capacity", "max_trips", "load_min", "first_departure", "last_return", "buffer_min", "second_by")
-        key = (tuple(sorted(growth.items())), tuple(settings[k] for k in van), late)
+        key = (tuple(sorted(growth.items())), fleet_key(settings), late)
         if key not in self.tried:
             customers = [c for c in self.inputs["customers"] if c["id"] in demand]
             keys = ["base"] + [c["id"] for c in customers]
@@ -230,7 +231,7 @@ class CapacityTest:
         self.library(settings)
         self.progress(f"{label}: growing all products together")
         every = self.most(settings, known=known["all"])
-        self.progress(f"{label}: baking and packing without the van limit")
+        self.progress(f"{label}: baking and packing without the vehicle limit")
         make = self.most(settings, van_limit=False, known=max(known["make"], every))
         only = {}
         present = {self.fam[p] for p in self.pieces({})}
@@ -242,21 +243,44 @@ class CapacityTest:
         return {"all": every, "make": make, "only": only, "stages": stages,
                 "packers": self.packers_needed(every, settings)}
 
-    def one_more(self, settings: dict, now: dict) -> list[dict]:
-        """What one more of each resource adds, one at a time."""
+    def one_more(self, settings: dict, now: dict, spare: list[dict]) -> list[dict]:
+        """What one more of each resource adds, one at a time. spare: vehicles not used in this set-up."""
+        def plus(*keys):
+            return {**settings, **{k: int(settings[k]) + 1 for k in keys}}
+
+        fleet = settings["vehicles"]
+        options = [("One more packer", plus("max_packers")), ("One more person loading the ovens", plus("bakers")),
+                   ("One more croissant oven", plus("croissant_ovens")), ("One more bread deck", plus("bread_levels")),
+                   ("One more croissant oven and person loading", plus("croissant_ovens", "bakers"))]
+        for v in fleet:
+            longer = [{**w, "max_trips": int(w["max_trips"]) + 1} if w["id"] == v["id"] else w for w in fleet]
+            options.append((f"One more trip for: {v['name']}", {**settings, "vehicles": longer}))
+        for v in spare:
+            options.append((f"Add vehicle: {v['name']}", {**settings, "vehicles": [*fleet, v]}))
         out = []
-        for keys, name in ((("max_packers",), "One more packer"), (("bakers",), "One more person loading the ovens"),
-                           (("croissant_ovens",), "One more croissant oven"), (("bread_levels",), "One more bread deck"),
-                           (("croissant_ovens", "bakers"), "One more croissant oven and person loading"),
-                           (("max_trips",), "One more van trip")):
-            self.progress(f"Trying: {name.lower()}")
-            more = {**settings, **{k: int(settings[k]) + 1 for k in keys}}
+        for name, more in options:
+            self.progress(f"Trying: {name[0].lower()}{name[1:]}")
             every = self.most(more, known=now["all"])
             out.append(dict(name=name, all=every,
                             make=self.most(more, van_limit=False, known=max(now["make"], every))))
         return out
 
 
+def fleet_key(settings: dict) -> tuple:
+    return tuple(sorted((v["id"], int(v["capacity"]), int(v["max_trips"]), int(v["load_min"])) for v in settings["vehicles"]))
+
+
+def set_up_key(settings: dict) -> tuple:
+    return (*(int(settings[k]) for k in KNOBS), fleet_key(settings))
+
+
+def _fleet_covers(big: tuple, small: tuple) -> bool:
+    """Every vehicle of the small fleet is in the big one, with at least the same size and trips."""
+    have = {v[0]: v for v in big}
+    return all(i in have and have[i][1] >= cap and have[i][2] >= trips and have[i][3] <= load
+               for i, cap, trips, load in small)
+
+
 def more_or_equal(new: dict, old: dict) -> bool:
     """Does this set-up have at least as much of everything?"""
-    return all(new[k] >= old[k] for k in KNOBS)
+    return all(new[k] >= old[k] for k in KNOBS) and _fleet_covers(fleet_key(new), fleet_key(old))

@@ -15,7 +15,7 @@ import os
 
 from ortools.sat.python import cp_model
 
-from .core import parse_shift, parse_time
+from .core import SECOND, parse_shift, parse_time
 from .starter import earliest_plan, latest_times, starting_plan
 
 # Objective weights, per minute or per item.
@@ -82,13 +82,13 @@ def _simple_loads(jobs, products, families) -> list[dict]:
                 left -= units
                 out.append(dict(kind=k["id"], family=f["id"], oven=f["oven"], trip=r, units=units, fill=int(f["fill_min"]),
                                 bake=int(f["bake_min"]), empty=int(f["empty_min"]), cool=k["cool"],
-                                pack=_pack_minutes(units, f, job)))
+                                pack=_pack_minutes(units, f, job), van_load=job["load_min"]))
     return out
 
 
 def _solve(jobs, customers, travel, products, families, settings, earliest_only: bool = False,
            crew: int | None = None, guess: tuple | None = None) -> dict | None:
-    """jobs: van trips in order, then optionally one car pickup with a fixed 'depart'.
+    """jobs: trips, in order for each vehicle, then optionally one car pickup with a fixed 'depart'.
 
     Returns None when no schedule meets every window (or none was found in time).
     With earliest_only, windows are ignored and departures are made as early as
@@ -97,7 +97,7 @@ def _solve(jobs, customers, travel, products, families, settings, earliest_only:
     crew fixes the number of packers. guess is a starting plan: (trip times, loads).
     """
     m = cp_model.CpModel()
-    load_min, buffer = int(settings["load_min"]), int(settings["buffer_min"])
+    buffer = int(settings["buffer_min"])
     starts = {"bread": parse_shift(settings["bread_start"]),
               "croissant": parse_shift(settings["croissant_start"])}
     lo = min(starts.values())
@@ -107,15 +107,16 @@ def _solve(jobs, customers, travel, products, families, settings, earliest_only:
 
     # ---- trips -------------------------------------------------------------
     depart, back, arrive = [], [], []
-    prev_back = None
+    prev_back: dict[str, object] = {}
+    arrives: dict[str, object] = {}
     for r, job in enumerate(jobs):
         if job["kind"] == "car":
             depart.append(m.new_constant(job["depart"]))
             back.append(None); arrive.append([])
             continue
         d = m.new_int_var(max(first, lo), hi, f"depart{r}")
-        if prev_back is not None:
-            m.add(d >= prev_back + load_min)
+        if job["vehicle"] in prev_back:
+            m.add(d >= prev_back[job["vehicle"]] + job["load_min"])
         t, here, times = d, "base", []
         for cid in job["stops"]:
             c, a = customers[cid], m.new_int_var(lo, hi, f"arrive_{cid}")
@@ -124,12 +125,17 @@ def _solve(jobs, customers, travel, products, families, settings, earliest_only:
                 m.add(a >= parse_time(c["window_open"]))
                 m.add(a + int(c["service_min"]) <= parse_time(c["window_close"]) - buffer)
             times.append(a)
+            arrives[cid] = a
             t, here = a + int(c["service_min"]), cid
         e = m.new_int_var(lo, hi, f"back{r}")
         m.add(e == t + travel[here, "base"])
         depart.append(d); back.append(e); arrive.append(times)
-        prev_back = e
+        prev_back[job["vehicle"]] = e
         obj += [W_ROUTE * (e - d), -d]      # little waiting on the road; leave late
+
+    for cid, a in arrives.items():          # the second part of a split order never comes first
+        if cid + SECOND in arrives and not earliest_only:
+            m.add(arrives[cid + SECOND] >= a + int(customers[cid]["service_min"]))
 
     # ---- oven loads ----------------------------------------------------------
     packers = m.new_int_var(1, int(settings["max_packers"]), "packers")
@@ -162,7 +168,7 @@ def _solve(jobs, customers, travel, products, families, settings, earliest_only:
                 ps, pe = m.new_int_var(lo, hi, f"ps_{tag}_{r}"), m.new_int_var(lo, hi, f"pe_{tag}_{r}")
                 pack_iv.append(m.new_optional_interval_var(ps, dur, pe, z, f"pack_{tag}_{r}"))
                 m.add(ps >= e + empty + kind["cool"]).only_enforce_if(z)
-                m.add(pe <= depart[r] - load_min).only_enforce_if(z)
+                m.add(pe <= depart[r] - jobs[r]["load_min"]).only_enforce_if(z)
                 age = m.new_int_var(0, hi - lo, f"age_{tag}_{r}")
                 m.add(age >= depart[r] - e).only_enforce_if(z)
                 stale = m.new_int_var(0, hi - lo, f"stale_{tag}_{r}")

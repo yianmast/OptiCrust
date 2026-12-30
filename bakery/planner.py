@@ -6,7 +6,7 @@ import json
 from typing import Callable
 
 from .baking import solve_baking
-from .core import SECOND, PlanError, build_demand, clock, least_first_boxes, parse_time, split_demand
+from .core import CAR_LOAD_MIN, SECOND, PlanError, build_demand, clock, least_first_boxes, parse_time, split_demand
 from .routing import car_ok, solve_routes
 from .verify import verify_plan
 
@@ -32,7 +32,7 @@ def make_plan(inputs: dict, matrix: dict, progress: Callable[[str], None] = lamb
     keys = ["base"] + [c["id"] for c in customers]
     travel = [[0 if a == b else matrix[a, b] for b in keys] for a in keys]
 
-    ready: list[int] = []
+    ready: dict[tuple, int] = {}
     log = []
     routes = bake = jobs = flags = None
     for round_no in range(1, MAX_ROUNDS + 1):
@@ -42,25 +42,25 @@ def make_plan(inputs: dict, matrix: dict, progress: Callable[[str], None] = lamb
         flags = _flags(routes, by_id, matrix, s)
         jobs = _jobs(routes, flags, demand, s)
         if not jobs:
-            raise PlanError("No customer can be reached with the current van hours and windows.")
+            raise PlanError("No customer can be reached with the current vehicles, hours and windows.")
         progress(f"Round {round_no}: scheduling ovens and packing")
         bake = solve_baking(jobs, by_id, drive, inputs["products"], inputs["families"], s)
         if bake:
-            log.append({"round": round_no, "ready": list(ready), "result": "feasible"})
+            log.append({"round": round_no, "result": "feasible"})
             break
         early = solve_baking(jobs, by_id, drive, inputs["products"], inputs["families"], s, earliest_only=True)
         if early is None:
             raise PlanError("The ovens cannot finish this order. Check oven start times and bake settings.")
-        new = [t["depart"] for t, j in zip(early["trips"], jobs) if j["kind"] == "van"]
-        merged = [max(a, b) for a, b in zip(_pad(ready, len(new)), _pad(new, len(ready)))]
-        log.append({"round": round_no, "ready": list(ready),
-                    "result": "baking too late; trips can leave at " + ", ".join(clock(x) for x in new)})
+        new = {(j["vehicle"], j["number"]): t["depart"] for t, j in zip(early["trips"], jobs) if j["kind"] == "van"}
+        merged = {k: max(ready.get(k, new.get(k)), new.get(k, ready.get(k))) for k in {*ready, *new}}
+        log.append({"round": round_no,
+                    "result": "baking too late; trips can leave at " + ", ".join(clock(x) for x in new.values())})
         if merged == ready:
             break
         ready = merged
     if bake is None:
-        raise PlanError("Baking and delivery could not be matched. Try an earlier oven start, a longer bake "
-                        "solve time, or fewer orders. " + " | ".join(x["result"] for x in log))
+        raise PlanError("Baking and delivery could not be matched. Try an earlier oven start, another vehicle, "
+                        "a longer bake solve time, or fewer orders. " + " | ".join(x["result"] for x in log))
 
     plan = {
         "inputs": inputs, "input_hash": input_hash(inputs), "demand": demand,
@@ -87,10 +87,6 @@ def _deliveries(split: dict, customers: list[dict], whole: dict, matrix: dict, i
     return people, demand, drive
 
 
-def _pad(x: list[int], n: int) -> list[int]:
-    return x + [-10_000] * (n - len(x))
-
-
 def _flags(routes: dict, by_id: dict, matrix: dict, s: dict) -> list[dict]:
     """Stops the van cannot make. Late windows close to base can go by car."""
     out = []
@@ -115,9 +111,11 @@ def _jobs(routes, flags, demand, s) -> list[dict]:
                     job[field][k] = job[field].get(k, 0) + v
         job["total_boxes"] = sum(job["boxes"].values())
         if kind == "car":
-            job["depart"] = parse_time(s["car_after"])
+            job.update(depart=parse_time(s["car_after"]), load_min=CAR_LOAD_MIN)
         else:
-            job["drive_min"] = t["drive_min"]
+            v = next(v for v in s["vehicles"] if v["id"] == t["vehicle"])
+            job.update(drive_min=t["drive_min"], vehicle=v["id"], vehicle_name=v["name"], number=t["number"],
+                       load_min=int(v["load_min"]))
         jobs.append(job)
     return jobs
 
@@ -135,7 +133,7 @@ def _kpis(plan: dict) -> dict:
             stale.append(dict(load=p["load"], family=p["family"], age=a))
     van = [j for j in jobs if j["kind"] == "van"]
     return dict(
-        stops=sum(len(j["stops"]) for j in van), trips=len(van),
+        stops=sum(len(j["stops"]) for j in van), trips=len(van), vehicles=len({j["vehicle"] for j in van}),
         boxes=sum(j["total_boxes"] for j in jobs),
         drive_min=sum(j["drive_min"] for j in van),
         packers=bake["packers"], bake_start=min(x["fill"] for x in bake["loads"]),

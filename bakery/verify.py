@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 
-from .core import parse_shift, parse_time
+from .core import CAR_LOAD_MIN, parse_shift, parse_time
 
 
 def _peak(spans: list[tuple[int, int]]) -> int:
@@ -18,6 +18,10 @@ def _peak(spans: list[tuple[int, int]]) -> int:
         now += d
         top = max(top, now)
     return top
+
+
+def _loading(job: dict, fleet: dict) -> int:
+    return CAR_LOAD_MIN if job["kind"] == "car" else fleet[job["vehicle"]]["load_min"]
 
 
 def verify_plan(plan: dict) -> list[str]:
@@ -51,8 +55,8 @@ def verify_plan(plan: dict) -> list[str]:
         if two in seen:
             if not cust[c]["can_split"] or seen[two] != 1:
                 bad.append(f"{cust[c]['name']} does not accept this split")
-            if trip_of[two] <= trip_of[c]:
-                bad.append(f"{cust[c]['name']} gets the second delivery too early")
+            if trip_of[two] == trip_of[c]:
+                bad.append(f"{cust[c]['name']} gets both deliveries on one trip")
             if any(2 * carried[c].get(p, 0) < q for p, q in want.items()):
                 bad.append(f"{cust[c]['name']} gets less than half of a product first")
         allowed = max(parse_time(cust[c]["window_close"]), parse_time(s["second_by"]))
@@ -60,23 +64,32 @@ def verify_plan(plan: dict) -> list[str]:
                 two in seen and parse_time(stop[two]["window_close"]) > allowed):
             bad.append(f"{cust[c]['name']} has a wrong delivery window")
 
-    # van
-    free = None
+    # vehicles
+    fleet = {v["id"]: v for v in s["vehicles"]}
+    free: dict[str, int] = {}
+    made: Counter = Counter()
+    arrived: dict[str, int] = {}
     for r, (j, t) in enumerate(zip(jobs, bake["trips"])):
         if j["kind"] == "car":
             continue
+        van = fleet.get(j["vehicle"])
+        if van is None:
+            bad.append(f"Trip {r + 1} uses a vehicle that is not available")
+            continue
+        made[van["id"]] += 1
+        arrived.update(zip(j["stops"], t["arrive"]))
         n = 0
         for c in j["stops"]:
             units = Counter()
             for p, q in carried[c].items():
                 units[prod[p]["family"]] += q
             n += sum(math.ceil(u / fam[f]["units_per_box"]) for f, u in units.items())
-        if n > s["van_capacity"]:
+        if n > van["capacity"]:
             bad.append(f"Trip {r + 1} carries {n} boxes")
         if t["depart"] < parse_shift(s["first_departure"]):
-            bad.append(f"Trip {r + 1} leaves before the van may start")
-        if free is not None and t["depart"] < free + s["load_min"]:
-            bad.append(f"Trip {r + 1} leaves before the van is reloaded")
+            bad.append(f"Trip {r + 1} leaves before vehicles may start")
+        if van["id"] in free and t["depart"] < free[van["id"]] + van["load_min"]:
+            bad.append(f"Trip {r + 1} leaves before the vehicle is reloaded")
         now, here = t["depart"], "base"
         if len(j["stops"]) != len(t["arrive"]):
             bad.append(f"Trip {r + 1} has {len(j['stops'])} stops but {len(t['arrive'])} arrival times")
@@ -88,7 +101,14 @@ def verify_plan(plan: dict) -> list[str]:
             now, here = a + stop[c]["service_min"], c
         if t["back"] < now + travel.get((here, "base"), 0) or t["back"] > parse_time(s["last_return"]):
             bad.append(f"Trip {r + 1} has a wrong return time")
-        free = t["back"]
+        free[van["id"]] = t["back"]
+
+    for v, n in made.items():
+        if n > fleet[v]["max_trips"]:
+            bad.append(f"{fleet[v]['name']} makes {n} trips")
+    for c, a in arrived.items():
+        if c + "#2" in arrived and arrived[c + "#2"] < a + cust[c]["service_min"]:
+            bad.append(f"{cust[c]['name']} gets the second delivery before the first")
 
     # ovens
     opens = {"bread": parse_shift(s["bread_start"]), "croissant": parse_shift(s["croissant_start"])}
@@ -134,7 +154,7 @@ def verify_plan(plan: dict) -> list[str]:
         cool = max(prod[x]["cool_min"] for x in l["products"])
         if p["start"] < l["out"] + cool:
             bad.append(f"Load {l['id']} is packed before it has cooled")
-        if p["end"] > bake["trips"][p["trip"]]["depart"] - s["load_min"]:
+        if p["end"] > bake["trips"][p["trip"]]["depart"] - _loading(jobs[p["trip"]], fleet):
             bad.append(f"Load {l['id']} is packed too late for trip {p['trip'] + 1}")
         boxes, units = jobs[p["trip"]]["boxes"][p["family"]], jobs[p["trip"]]["units"][p["family"]]
         if (p["end"] - p["start"]) * 60 < p["units"] / units * boxes * fam[p["family"]]["pack_sec"] - 1e-6:

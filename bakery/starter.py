@@ -7,25 +7,39 @@ moved as late as it can go.
 """
 from __future__ import annotations
 
-from .core import DAY, parse_shift, parse_time
+from .core import DAY, SECOND, parse_shift, parse_time
 
 
 def latest_times(jobs: list[dict], customers: dict, travel: dict, settings: dict) -> list[tuple[int, list[int], int | None]]:
     """(departure, arrivals, return) per trip, as late as the windows allow."""
-    buffer, load = int(settings["buffer_min"]), int(settings["load_min"])
-    limit, out = parse_time(settings["last_return"]), []
+    close = {cid: parse_time(customers[cid]["window_close"]) - int(settings["buffer_min"]) - int(customers[cid]["service_min"])
+             for job in jobs for cid in job["stops"]}
+    for _ in range(10):
+        out = _latest(jobs, customers, travel, settings, close)
+        # The second part of a split order may be on another vehicle, and must come after the first.
+        at = {cid: a for job, (_, arrivals, _) in zip(jobs, out) for cid, a in zip(job["stops"], arrivals)}
+        early = {cid: at[cid + SECOND] - int(customers[cid]["service_min"]) for cid in at
+                 if cid + SECOND in at and at[cid + SECOND] < at[cid] + int(customers[cid]["service_min"])}
+        if not early:
+            break
+        close.update(early)
+    return out
+
+
+def _latest(jobs, customers, travel, settings, close) -> list[tuple[int, list[int], int | None]]:
+    limit: dict[str, int] = {}
+    out = []
     for job in reversed(jobs):
         if job["kind"] == "car":
             out.append((job["depart"], [], None))
             continue
-        t, nxt = limit, "base"
+        t, nxt = limit.get(job["vehicle"], parse_time(settings["last_return"])), "base"
         for cid in reversed(job["stops"]):
-            service = int(customers[cid]["service_min"])
-            t = min(t - travel[cid, nxt] - service, parse_time(customers[cid]["window_close"]) - buffer - service)
+            t = min(t - travel[cid, nxt] - int(customers[cid]["service_min"]), close[cid])
             nxt = cid
         depart = t - travel["base", nxt]
         out.append((depart, *_drive(job, depart, customers, travel, windows=True)))
-        limit = depart - load
+        limit[job["vehicle"]] = depart - job["load_min"]
     return out[::-1]
 
 
@@ -116,9 +130,9 @@ def _open_door(active: list[dict], t: int, pen: int) -> list[dict]:
 
 
 def _pack(loads: list[dict], packers: int) -> list[int]:
-    """Pack in trip order as loads cool. Sets ps and pe; returns when each trip is packed."""
+    """Pack for the first departure first, as loads cool. Sets ps and pe; returns when each trip is packed."""
     free, ready = [-DAY] * packers, {}
-    for x in sorted(loads, key=lambda x: (x["trip"], x["e"] + x["empty"] + x["cool"])):
+    for x in sorted(loads, key=lambda x: (x["rank"], x["e"] + x["empty"] + x["cool"])):
         n = min(range(packers), key=lambda i: free[i])
         x["ps"] = max(free[n], x["e"] + x["empty"] + x["cool"])
         x["pe"] = free[n] = x["ps"] + x["pack"]
@@ -133,7 +147,8 @@ def starting_plan(items, trips, settings, packers: int, limit: dict | None = Non
     With a freshness limit per family, a schedule within the limits is preferred.
     first_fit returns the first schedule within the limits instead of the latest one.
     """
-    load = int(settings["load_min"])
+    items = _ranked(items, trips)
+    van_load = {x["trip"]: x["van_load"] for x in items}
     open_at = min(parse_shift(settings["croissant_start"]), parse_shift(settings["bread_start"]))
     best = None
     last = max(t[0] for t in trips)
@@ -147,7 +162,7 @@ def starting_plan(items, trips, settings, packers: int, limit: dict | None = Non
             if loads is None:
                 return None
             ready = _pack(loads, packers)
-            return loads if all(at <= trips[r][0] - load for r, at in ready.items()) else None
+            return loads if all(at <= trips[r][0] - van_load[r] for r, at in ready.items()) else None
 
         release = {}
         loads = attempt(release)
@@ -156,7 +171,7 @@ def starting_plan(items, trips, settings, packers: int, limit: dict | None = Non
         if first_fit and fresh(loads):
             return loads
         # Push each trip's bread, then its croissants, as late as they still work.
-        for key in sorted({(x["trip"], x["oven"]) for x in items}, key=lambda k: (-k[0], k[1])):
+        for key in sorted({(x["trip"], x["oven"]) for x in items}, key=lambda k: (-trips[k[0]][0], k)):
             good, bad = open_at, trips[key[0]][0]
             while bad - good > 5:           # latest release that still works
                 at = (good + bad) // 2
@@ -175,9 +190,16 @@ def starting_plan(items, trips, settings, packers: int, limit: dict | None = Non
     return best and best[1]
 
 
+def _ranked(items: list[dict], trips: list[tuple]) -> list[dict]:
+    """Loads in the order their trips leave."""
+    order = sorted({x["trip"] for x in items}, key=lambda r: (trips[r][0], r))
+    return sorted(({**x, "rank": order.index(x["trip"])} for x in items), key=lambda x: x["rank"])
+
+
 def earliest_plan(items, jobs, customers, travel, settings, packers: int) -> tuple[list, list[dict]] | None:
     """Bake from opening time and leave as soon as each trip is packed."""
-    load, now = int(settings["load_min"]), parse_shift(settings["first_departure"])
+    start, home_at = parse_shift(settings["first_departure"]), {}
+    items = _ranked(items, latest_times(jobs, customers, travel, settings))
     loads = _run_ovens(items, {}, settings, True)
     if loads is None:
         return None
@@ -186,8 +208,8 @@ def earliest_plan(items, jobs, customers, travel, settings, packers: int) -> tup
         if job["kind"] == "car":
             trips.append((job["depart"], [], None))
             continue
-        depart = max(now, ready[r] + load)
+        depart = max(home_at.get(job["vehicle"], start), ready[r] + job["load_min"])
         arrivals, home = _drive(job, depart, customers, travel, windows=False)
         trips.append((depart, arrivals, home))
-        now = home + load
+        home_at[job["vehicle"]] = home + job["load_min"]
     return trips, loads

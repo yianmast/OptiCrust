@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import sqlalchemy as sa
 
-from .core import DEFAULT_FAMILIES, DEFAULT_PRODUCTS, DEFAULT_SETTINGS, WEEKDAYS
+from .core import DEFAULT_FAMILIES, DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_VEHICLES, WEEKDAYS
 
 SEED = Path(__file__).resolve().parent.parent / "data" / "seed"
 meta = sa.MetaData()
@@ -34,6 +34,9 @@ customers_t = _table("customers", sa.Column("id", S, **PK), sa.Column("name", S)
                      sa.Column("lat", F), sa.Column("lon", F), sa.Column("access", S),
                      sa.Column("window_open", S), sa.Column("window_close", S), sa.Column("service_min", I),
                      sa.Column("active", I), sa.Column("can_split", I, server_default="0"), sa.Column("note", S))
+vehicles_t = _table("vehicles", sa.Column("id", S, **PK), sa.Column("name", S), sa.Column("capacity", I),
+                    sa.Column("load_min", I), sa.Column("max_trips", I), sa.Column("usual", I), sa.Column("position", I))
+day_vehicles_t = _table("day_vehicles", sa.Column("day", S, **PK), sa.Column("vehicle_id", S, **PK))
 standing_t = _table("standing_orders", sa.Column("weekday", S, **PK), sa.Column("customer_id", S, **PK),
                     sa.Column("product_id", S, **PK), sa.Column("quantity", I))
 orders_t = _table("orders", sa.Column("day", S, **PK), sa.Column("customer_id", S, **PK),
@@ -59,6 +62,8 @@ class Store:
             new = c.execute(sa.select(settings_t).where(settings_t.c.bakery_id == bakery_id)).first() is None
         if new:
             self.reset()
+        elif not self._read(vehicles_t):
+            self._start_fleet()
 
     def _add_missing_columns(self) -> None:
         """Bring a database made by an earlier version up to date."""
@@ -66,6 +71,14 @@ class Store:
             if column not in {c["name"] for c in sa.inspect(self.engine).get_columns(table)}:
                 with self.engine.begin() as con:
                     con.execute(sa.text(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER DEFAULT 0"))
+
+    def _start_fleet(self) -> None:
+        """Turn the single van of an earlier version into the first vehicle of the fleet."""
+        old = json.loads(self._read(settings_t)[0]["body"])
+        first = {**DEFAULT_VEHICLES[0], "capacity": old.get("van_capacity", DEFAULT_VEHICLES[0]["capacity"]),
+                 "load_min": old.get("load_min", DEFAULT_VEHICLES[0]["load_min"]),
+                 "max_trips": old.get("max_trips", DEFAULT_VEHICLES[0]["max_trips"])}
+        self.save_vehicles([first, *DEFAULT_VEHICLES[1:]])
 
     # ---- generic ---------------------------------------------------------------
     def _read(self, table, *where) -> list[dict]:
@@ -87,15 +100,17 @@ class Store:
             self._replace(con, settings_t, [{"body": json.dumps(DEFAULT_SETTINGS)}])
             self._replace(con, families_t, _numbered(DEFAULT_FAMILIES))
             self._replace(con, products_t, _numbered(DEFAULT_PRODUCTS))
+            self._replace(con, vehicles_t, _numbered(DEFAULT_VEHICLES))
             self._replace(con, customers_t, csv("customers.csv"))
             self._replace(con, standing_t, csv("standing_orders.csv"))
             self._replace(con, travel_t, csv("travel.csv"))
-            for t in (orders_t, edited_t, plans_t):
+            for t in (orders_t, edited_t, plans_t, day_vehicles_t):
                 self._replace(con, t, [])
 
     # ---- settings and master data -------------------------------------------------
     def settings(self) -> dict:
-        return {**DEFAULT_SETTINGS, **json.loads(self._read(settings_t)[0]["body"])}
+        saved = json.loads(self._read(settings_t)[0]["body"])
+        return {**DEFAULT_SETTINGS, **{k: v for k, v in saved.items() if k in DEFAULT_SETTINGS}}
 
     def save_settings(self, s: dict) -> None:
         with self.engine.begin() as con:
@@ -116,6 +131,29 @@ class Store:
             self._replace(con, customers_t, rows)
             for t in (standing_t, orders_t):
                 con.execute(sa.delete(t).where(t.c.bakery_id == self.bakery, t.c.customer_id.not_in(keep)))
+
+    # ---- fleet ------------------------------------------------------------------
+    def vehicles(self) -> list[dict]:
+        return _in_order(self._read(vehicles_t))
+
+    def save_vehicles(self, rows: list[dict]) -> None:
+        with self.engine.begin() as con:
+            self._replace(con, vehicles_t, _numbered(rows))
+            con.execute(sa.delete(day_vehicles_t).where(day_vehicles_t.c.bakery_id == self.bakery,
+                                                        day_vehicles_t.c.vehicle_id.not_in([r["id"] for r in rows])))
+
+    def day_vehicles(self, day: date) -> list[dict]:
+        """Vehicles available that day: the day's own choice, or the usual ones."""
+        chosen = {r["vehicle_id"] for r in self._read(day_vehicles_t, day_vehicles_t.c.day == day.isoformat())}
+        fleet = self.vehicles()
+        return [v for v in fleet if v["id"] in chosen] or [v for v in fleet if v["usual"]] or fleet[:1]
+
+    def save_day_vehicles(self, day: date, ids: list[str]) -> None:
+        d = day.isoformat()
+        usual = {v["id"] for v in self.vehicles() if v["usual"]}
+        with self.engine.begin() as con:        # the usual choice is not stored, so later fleet changes apply
+            self._replace(con, day_vehicles_t, [] if set(ids) == usual else [dict(day=d, vehicle_id=i) for i in ids],
+                          day_vehicles_t.c.day == d)
 
     # ---- orders ----------------------------------------------------------------
     def standing(self, weekday: str) -> list[dict]:
@@ -156,7 +194,7 @@ class Store:
 
     # ---- plans ---------------------------------------------------------------------
     def inputs(self, day: date) -> dict:
-        return dict(settings=self.settings(), families=self.families(), products=self.products(),
+        return dict(settings={**self.settings(), "vehicles": self.day_vehicles(day)}, families=self.families(), products=self.products(),
                     customers=self.customers(), orders=self.orders(day))
 
     def save_plan(self, day: date, plan: dict) -> int:
