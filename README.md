@@ -230,7 +230,7 @@ y_i^r + y_{i'}^r &\le 1 && \forall i \in S,\ r \in R
 \end{aligned}
 ```
 
-The third line means an order has at most one follow-up, and never without a first delivery.
+The fourth line means an order has at most one follow-up, and never without a first delivery.
 
 *In the code*, trips are not a separate index. The base is copied once per trip and the whole night, for all vehicles, is one
 `AddCircuit` constraint, with a self-loop for a skipped visit. Capacity is tracked by adding up boxes along the route, which keeps the
@@ -399,7 +399,8 @@ $`\rho_r \leftarrow \max(\rho_r, D_r^*)`$.
 
 ### Capacity test
 
-The test grows one day's orders in steps of 5% and keeps the largest size for which it finds a complete schedule. It uses
+The test grows one day's orders in steps of 5% and keeps the largest size for which it finds a complete schedule.
+Only whole orders count, so the result never relies on an expedite. It uses
 the quick simulation instead of Stage 2, so its answers are safe: the bakery can handle at least that much. A test in
 the suite confirms it with the full planner.
 
@@ -415,8 +416,8 @@ the suite confirms it with the full planner.
 Needs Python 3.10 or newer.
 
 ```
-git clone <this repository>
-cd <this repository>
+git clone https://github.com/yianmast/OptiCrust.git
+cd OptiCrust
 python -m venv .venv
 .venv\Scripts\activate          # on macOS or Linux: source .venv/bin/activate
 pip install -r requirements.txt
