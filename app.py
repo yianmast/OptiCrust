@@ -69,6 +69,7 @@ with st.sidebar:
                         format_func=lambda k: DEMOS[k]["name"] if k in DEMOS else "Your own bakery")
     if demo != OWN:
         st.caption(DEMOS[demo]["about"])
+    st.caption("Sample data. The shops and their orders are assumed and do not represent real customers.")
 store = own_store() if demo == OWN else st.session_state.demo_store
 run = st.session_state.get("run", 0)
 with st.sidebar:

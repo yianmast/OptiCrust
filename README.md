@@ -18,6 +18,16 @@ everything still baking. Bake too late and customers wait. Bake too early and th
 
 OptiCrust plans the whole night in about 20 seconds.
 
+## Where it comes from
+
+I used to work at a bakery with this problem, and a similar solution was put to work there:
+
+- **On-time delivery went from 75% to 95%.**
+- **Workers and ovens spent fewer hours idle.**
+- **Less was spent on salaries**, because we knew exactly how many people we needed, and for how long.
+
+OptiCrust is a separate, public version of that idea. The results below come from sample data, not from that bakery.
+
 ## What it does
 
 1. **Plans the routes** for a mixed fleet, inside every delivery window. You choose which vehicles are available each day,
@@ -78,8 +88,9 @@ planner still gets bread to every shop:
 
 The solvers stop at a time limit, so another run can differ, usually by a few minutes.
 
-> The shops are real Chicago businesses at public addresses, used only to make the map realistic. This project is not
-> affiliated with them. Every order, delivery window, access type and schedule is invented.
+> **About the data.** I live in Chicago and picked the shops from my own experience of the city, to make the map realistic.
+> They are assumptions, not a real customer list. The orders, delivery windows, access types and schedules are made up too,
+> and nothing here represents real data from any business.
 
 ### What I learned from the model
 
