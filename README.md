@@ -92,6 +92,30 @@ The solvers stop at a time limit, so another run can differ, usually by a few mi
 > They are assumptions, not a real customer list. The orders, delivery windows, access types and schedules are made up too,
 > and nothing here represents real data from any business.
 
+### Compared with a simple plan
+
+What would a careful dispatcher do by hand? Drive to the nearest open shop that can still be served on time, fill the van,
+and bake everything in one go. I ran that plan on the same week, with the same rules. The tougher version also starts
+baking at the best possible time, which is hard to work out by hand.
+
+| Whole week, 180 deliveries | Simple, baking from 7 PM | Simple, best start time | OptiCrust | Against the tougher one |
+|---|---|---|---|---|
+| Driving | 1,229 min | 1,229 min | **1,102 min** | 10% less |
+| Time on the road | 43.9 h | 43.9 h | **39.3 h** | 10% less |
+| Bread age when it leaves (average) | 319 min | 115 min | **87 min** | 24% fresher |
+| Late or missed deliveries | 0 | 0 | 0 | the same |
+
+On normal days a simple plan is also on time, because drive times here are assumed to be exact. The difference in service
+shows when the van is full. On the Saturday with 25% larger orders:
+
+| | Simple plan | OptiCrust |
+|---|---|---|
+| Shops that get bread on time | 22 of 25 | **25 of 25** |
+| Shops that get nothing | 3 | **0** |
+| Orders completed by an expedite | none planned | 2 |
+
+Run it yourself with `python -m bakery.baseline`.
+
 ### What I learned from the model
 
 - **Delivery is the bottleneck, not the kitchen.** On Saturday the bakery could sell only about 5% more boxes. A mini van
@@ -457,7 +481,7 @@ streamlit run app.py
 
 The sample customers, a week of orders and all drive times are included. Pick a day in the sidebar and select **Make plan**.
 
-To run the 65 tests:
+To run the 67 tests:
 
 ```
 pip install pytest
@@ -477,6 +501,7 @@ bakery/
   verify.py            Independent check of a finished plan
   capacity.py          Capacity test
   demos.py             Examples in the demo menu
+  baseline.py          The simple plan used for comparison
   travel.py            Drive times and address lookup
   store.py             Database
   reports.py           Tables, charts and the map
