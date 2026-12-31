@@ -70,7 +70,10 @@ def trips_table(plan: dict) -> pd.DataFrame:
                      "Back": "" if t["back"] is None else clock(t["back"]),
                      "Stops": len(j["stops"]), "Boxes": j["total_boxes"],
                      "Driving (min)": j.get("drive_min")})
-    return pd.DataFrame(rows).astype({"Driving (min)": "Int64"})
+    if any(x["Driving (min)"] is None for x in rows):       # an expedite or car: its route is not planned here
+        for x in rows:
+            x["Driving (min)"] = "–" if x["Driving (min)"] is None else str(x["Driving (min)"])
+    return pd.DataFrame(rows)
 
 
 def driver_sheet(plan: dict, r: int) -> pd.DataFrame:

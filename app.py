@@ -12,6 +12,7 @@ import streamlit as st
 from bakery import reports
 from bakery.capacity import KNOBS, STAGES, TOP, CapacityTest, more_or_equal, set_up_key
 from bakery.core import WEEKDAYS, PlanError, clock, parse_time
+from bakery.demos import DEMOS, demo_day, open_demo
 from bakery.planner import input_hash, make_plan
 from bakery.store import Store
 from bakery.travel import geocode, route_shape, travel_matrix
@@ -33,9 +34,15 @@ def shared_store(url: str) -> Store:
     return Store(url)
 
 
-def get_store() -> Store:
-    """DEMO_MODE gives every visitor a private copy, so nobody edits another's data."""
-    if os.getenv("DEMO_MODE") == "1":
+def is_private() -> bool:
+    """Should every visitor get a private copy? Always on Streamlit Community Cloud, unless a database is set."""
+    if os.getenv("DEMO_MODE"):
+        return os.getenv("DEMO_MODE") == "1"
+    return not os.getenv("DATABASE_URL") and Path(__file__).as_posix().startswith("/mount/src/")
+
+
+def own_store() -> Store:
+    if is_private():
         if "store" not in st.session_state:
             st.session_state.store = Store()
         return st.session_state.store
@@ -43,12 +50,32 @@ def get_store() -> Store:
     return shared_store(os.getenv("DATABASE_URL") or f"sqlite:///{db.as_posix()}")
 
 
-store = get_store()
+def open_choice() -> None:
+    """Start a chosen demo from scratch, on its own day. Nothing in it touches the user's own data."""
+    choice = st.session_state.demo
+    st.session_state.day = date.today() + timedelta(days=1) if choice == OWN else demo_day()
+    if choice != OWN:
+        st.session_state.demo_store = open_demo(choice, demo_day())
+    st.session_state.run = st.session_state.get("run", 0) + 1       # fresh widgets for the new data
+
+
+OWN = "own"
+if "demo" not in st.session_state:
+    # visitors of the public app start with a finished plan
+    st.session_state.demo = "regular" if is_private() else OWN
+    open_choice()
 with st.sidebar:
-    day: date = st.date_input("Delivery day", date.today() + timedelta(days=1), key="day")
+    demo = st.selectbox("Demo", [OWN, *DEMOS], key="demo", on_change=open_choice,
+                        format_func=lambda k: DEMOS[k]["name"] if k in DEMOS else "Your own bakery")
+    if demo != OWN:
+        st.caption(DEMOS[demo]["about"])
+store = own_store() if demo == OWN else st.session_state.demo_store
+run = st.session_state.get("run", 0)
+with st.sidebar:
+    day: date = st.date_input("Delivery day", key="day")
     versions = store.plan_versions(day)
     version = st.selectbox("Saved plan", [v["version"] for v in versions], format_func=lambda v: f"Version {v}",
-                           key=f"version_{day}_{len(versions)}") if versions else None
+                           key=f"version_{run}_{day}_{len(versions)}") if versions else None
 plan = store.load_plan(day, version) if version else None
 
 
@@ -76,7 +103,7 @@ def plan_page() -> None:
     st.title(f"Plan for {day:%A, %B %d}")
     flash()
     fleet = {v["id"]: v for v in store.vehicles()}
-    picked = f"vehicles_{day}"
+    picked = f"vehicles_{run}_{day}"
     st.multiselect("Vehicles available", list(fleet), [v["id"] for v in store.day_vehicles(day)], key=picked,
                    format_func=lambda i: f"{fleet[i]['name']} ({fleet[i]['capacity']} boxes)", placeholder="Choose at least one",
                    help="For this day only. Add vehicles on the Fleet page.",
@@ -183,7 +210,7 @@ def orders_page() -> None:
     grid.insert(0, "Customer", [c["name"] for c in customers])
     edited = st.data_editor(
         grid, hide_index=True, width="stretch", height=min(700, 38 + 35 * len(grid)), disabled=["Customer"],
-        key=f"orders_{scope}_{day}",
+        key=f"orders_{run}_{scope}_{day}",
         column_config={p["id"]: st.column_config.NumberColumn(p["name"], min_value=0, step=1, required=True)
                        for p in products})
     a, b, _ = st.columns([1, 2, 4])
@@ -248,7 +275,7 @@ def customers_page() -> None:
     if (df["note"].str.contains("PLACEHOLDER")).any():
         st.warning("Some customers have a placeholder address. Their notes say which.")
     out = st.data_editor(
-        df, hide_index=True, num_rows="dynamic", width="stretch", height=640, key="customers",
+        df, hide_index=True, num_rows="dynamic", width="stretch", height=640, key=f"customers_{run}",
         column_order=["active", "name", "address", "access", "window_open", "window_close", "service_min", "can_split", "note",
                       "lat", "lon"],
         column_config={
@@ -304,7 +331,7 @@ def fleet_page() -> None:
                "available every day; you can change that for a single day on the Plan page.")
     out = st.data_editor(
         pd.DataFrame(store.vehicles()).astype({"usual": bool}), hide_index=True, num_rows="dynamic", width="stretch",
-        key="fleet", column_order=["name", "capacity", "load_min", "max_trips", "usual"], column_config={
+        key=f"fleet_{run}", column_order=["name", "capacity", "load_min", "max_trips", "usual"], column_config={
             "name": st.column_config.TextColumn("Name", required=True),
             "capacity": num("Boxes it holds"),
             "load_min": st.column_config.NumberColumn("Minutes to load", min_value=0, step=1, default=10, required=True),
@@ -354,7 +381,7 @@ def routes_page() -> None:
         return
     pick = st.segmented_control("Show", range(len(plan["jobs"])), selection_mode="multi",
                                 default=list(range(len(plan["jobs"]))),
-                                format_func=lambda r: reports.trip_label(plan, r), key=f"trips_{day}_{version}")
+                                format_func=lambda r: reports.trip_label(plan, r), key=f"trips_{run}_{day}_{version}")
     s = plan["inputs"]["settings"]
     cust = {c["id"]: c for c in plan.get("deliveries") or plan["inputs"]["customers"]}
     base = (s["depot_lat"], s["depot_lon"])
@@ -425,13 +452,13 @@ def capacity_page() -> None:
               "bread_levels": "Bread decks"}
     whatif = dict(s)
     for col, key in zip(st.columns(len(KNOBS)), KNOBS):
-        whatif[key] = col.number_input(labels[key], 1, 30, int(s[key]), key=f"cap_{key}_{s[key]}",
+        whatif[key] = col.number_input(labels[key], 1, 30, int(s[key]), key=f"cap_{run}_{key}_{s[key]}",
                                        help=f"You have {s[key]} now.")
     fleet = store.vehicles()
     now_ids = [v["id"] for v in s["vehicles"]]
     table = st.data_editor(
         pd.DataFrame([{"Use": v["id"] in now_ids, "Vehicle": v["name"], "Boxes": v["capacity"], "Trips": v["max_trips"]}
-                      for v in fleet]), hide_index=True, disabled=["Vehicle"], key=f"cap_fleet_{day}_{input_hash({'v': fleet, 'n': now_ids})}",
+                      for v in fleet]), hide_index=True, disabled=["Vehicle"], key=f"cap_fleet_{run}_{day}_{input_hash({'v': fleet, 'n': now_ids})}",
         column_config={"Boxes": num("Boxes"), "Trips": num("Most trips")})
     st.caption("Try other vehicles, sizes or trips. This does not change your fleet.")
     whatif["vehicles"] = [{**v, "capacity": int(row["Boxes"]), "max_trips": int(row["Trips"])}
@@ -569,7 +596,7 @@ def settings_page() -> None:
                 done("Settings saved.")
 
     st.subheader("Baking and packing")
-    fam = st.data_editor(pd.DataFrame(store.families()), hide_index=True, width="stretch", key="families",
+    fam = st.data_editor(pd.DataFrame(store.families()), hide_index=True, width="stretch", key=f"families_{run}",
                          disabled=["name"], column_order=["name", "units_per_load", "fill_min", "bake_min", "empty_min", "units_per_box",
                                                           "pack_sec", "max_age_min"], column_config={
         "name": "Type", "units_per_load": num("Units per oven or deck"), "fill_min": num("Load (min)"), "empty_min": num("Unload (min)"), "bake_min": num("Bake (min)"),
@@ -579,7 +606,7 @@ def settings_page() -> None:
     st.caption("Products of the same type can share a box. Croissant flavors can also share an oven, and then cool "
                "for the longest time any of them needs. A bread deck takes one product.")
     prod = st.data_editor(pd.DataFrame(store.products()), hide_index=True, width="stretch", num_rows="dynamic",
-                          key="products", column_config={
+                          key=f"products_{run}", column_config={
         "id": st.column_config.TextColumn("Code", required=True), "name": st.column_config.TextColumn("Name", required=True),
         "family": st.column_config.SelectboxColumn("Type", options=[f["id"] for f in store.families()], required=True),
         "cool_min": st.column_config.NumberColumn("Cooling (min)", min_value=0, step=1, default=10, required=True)})

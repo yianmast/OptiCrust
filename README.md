@@ -3,7 +3,7 @@
 **A nightly planner for a wholesale bakery. It decides the delivery routes, then works backwards to schedule every
 oven, packer and van trip so the bread leaves fresh and arrives on time.**
 
-<!-- LIVE DEMO: replace this line with: **[Open the live app](https://YOUR-APP.streamlit.app)** -->
+**[Open the live app](https://opticrust-demo-mastoras.streamlit.app/)** and pick an example from the **Demo** menu.
 
 ![One night's plan: ovens, oven person, packer and van on a single timeline](docs/images/plan.png)
 
@@ -31,9 +31,27 @@ OptiCrust plans the whole night in about 20 seconds.
 7. **Prints the work**: a driver sheet, a baker sheet, and a schedule for each packer.
 8. **Tests capacity**: how much more the bakery could sell, and what is worth adding first.
 
-| Routes | Capacity test |
+### Three examples to try
+
+The **Demo** menu in the sidebar opens each one with a finished plan. Changes you make there stay in the demo.
+
+| Example | What it shows |
 |---|---|
-| ![Two van trips on a map of Chicago](docs/images/routes.png) | ![What limits the bakery, and what one more of each resource adds](docs/images/capacity.png) |
+| Regular Saturday | 294 boxes. The big van delivers everything in two trips |
+| Big Saturday: needs an expedite | 377 boxes and only the big van. Every shop opens with bread, and the rest is flagged |
+| Big Saturday: with the mini van | The same 377 boxes with a second vehicle. Everything arrives on time |
+
+**Too much for one van.** Two orders are delivered in part, and the plan says what to expedite and when to leave:
+
+![A plan with two partial orders and their expedite instructions](docs/images/expedite.png)
+
+**The same day with a mini van.** Each vehicle has its own trips on the timeline:
+
+![A plan for two vehicles, with their trips and the oven timeline](docs/images/minivan.png)
+
+| Routes for two vehicles | Capacity test |
+|---|---|
+| ![Trips of the big van and the mini van on a map of Chicago](docs/images/routes.png) | ![What limits the bakery, and what one more of each resource adds](docs/images/capacity.png) |
 
 ## Results
 
@@ -146,13 +164,15 @@ m_i = \sum_{\phi} \left\lceil \frac{1}{\kappa_\phi} \sum_{p \in \phi} \left\lcei
 | $`q_v \ge 0`$ | Boxes delivered at visit $`v`$ |
 | $`e_i \ge 0`$ | Boxes of customer $`i`$ left for an expedite |
 | $`\eta_i \in \{0,1\}`$ | Customer $`i`$ gets a partial order |
+| $`\zeta_i \in \{0,1\}`$ | The order of customer $`i`$ is split over two visits: $`\zeta_i = \sum_r y_{i'}^r`$ |
 | $`T_v`$ | Arrival time at visit $`v`$ |
 | $`D_r,\ B_r`$ | Departure and return of trip $`r`$ |
 
 **Objective**
 
 Serve as many customers as possible, then drive as little as possible. An extra trip must save more than 10 minutes of
-driving. Another vehicle needs another driver, so it must save an hour. A partial order is much better than a missed customer, but
+driving. Another vehicle needs another driver, so it must save an hour. A split order
+means a second visit, so it must save half an hour, unless the order would not fit otherwise. A partial order is much better than a missed customer, but
 worse than any extra driving. Less time on the road breaks ties.
 
 ```math
@@ -160,7 +180,7 @@ worse than any extra driving. Less time on the road breaks ties.
 \; + \; 10 \sum_{r \in R} \sum_{u,v} \tau_{uv} \, x_{uv}^r
 \; + \; 100 \sum_{r \in R} z_r
 \; + \; 600 \sum_{f \in F} \gamma_f
-\; + \; \sum_{i \in S} (10000 \, \eta_i + 20 \, e_i)
+\; + \; \sum_{i \in S} (300 \, \zeta_i + 10000 \, \eta_i + 20 \, e_i)
 \; + \; \sum_{r \in R} (B_r - D_r)
 ```
 
@@ -426,7 +446,7 @@ streamlit run app.py
 
 The sample customers, a week of orders and all drive times are included. Pick a day in the sidebar and select **Make plan**.
 
-To run the 60 tests:
+To run the 65 tests:
 
 ```
 pip install pytest
@@ -445,10 +465,11 @@ bakery/
   planner.py           Runs both stages and the feedback
   verify.py            Independent check of a finished plan
   capacity.py          Capacity test
+  demos.py             Examples in the demo menu
   travel.py            Drive times and address lookup
   store.py             Database
   reports.py           Tables, charts and the map
-data/seed/             Sample customers, orders and drive times
+data/seed/             Sample customers, orders, drive times and demo plans
 tests/                 Solvers, checker, capacity test and every screen
 ```
 
@@ -458,11 +479,14 @@ Orders, settings and plans are saved in SQLite (`data/bakery.db`). Drive times c
 [OSRM](https://project-osrm.org) server and are cached. New addresses are looked up with the US Census geocoder. The map
 uses OpenStreetMap.
 
-To publish it on Streamlit Community Cloud, create an app that points to `app.py` and add `DEMO_MODE = "1"` under Secrets.
+To publish it on Streamlit Community Cloud, create an app that points to `app.py`. Every visitor there gets a private copy of
+the sample bakery, so nobody can change what others see.
+
+After changing the models, the default settings or the sample data, rebuild the demo plans with `python -m bakery.demos`.
 
 | Setting | Effect |
 |---|---|
-| `DEMO_MODE=1` | Every visitor gets a private copy that disappears when they leave |
+| `DEMO_MODE=1` | Every visitor gets a private copy that disappears when they leave. Automatic on Streamlit Community Cloud; `0` turns it off |
 | `DATABASE_URL` | Uses another database, such as Postgres. Also install `psycopg2-binary` |
 
 ## Built with

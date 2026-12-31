@@ -20,6 +20,7 @@ from .core import SECOND, PlanError, parse_shift, parse_time
 
 DROP = 100_000       # serving a customer always beats any driving saved
 DROP_CAR = 90_000    # if someone must be left out, prefer one a car can reach
+SPLIT_COST = 300     # a second visit bothers the customer: worth it from half an hour of driving
 PARTIAL = 10_000     # delivering only part of an order beats missing the customer, but nothing else
 PARTIAL_BOX = 20     # and as little as possible is left for the expedite
 TRIP_COST = 100      # do not add a trip that saves almost nothing
@@ -123,6 +124,7 @@ def _solve(customers, demand, travel, settings, ready, least_first, late, work, 
                 two["least"] = 1
                 two["boxes"] = m.new_int_var(0, most_left, f"second_{c['id']}")
                 rest.append((two["on"], two["boxes"]))
+                cost.append(SPLIT_COST * two["on"])
             if settings["allow_partial"]:       # the part nobody in the fleet can take
                 partial[c["id"]] = m.new_bool_var(f"partial_{c['id']}")
                 left[c["id"]] = m.new_int_var(0, most_left, f"left_{c['id']}")

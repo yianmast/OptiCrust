@@ -330,6 +330,12 @@ def test_no_partial_delivery_without_permission(store, change):
     assert plan["kpis"]["stops"] == 1 and len(plan["flags"]) == 1
 
 
+def test_no_split_that_saves_almost_nothing(store):
+    """On normal days whole orders fit, so nobody gets a pointless second visit."""
+    plan = plan_for(store, MONDAY + timedelta(days=5), fleet=[BIG, MINI], route_seconds=10)
+    assert plan["checks"] == [] and plan["kpis"]["splits"] == 0
+
+
 def test_another_trip_is_better_than_an_expedite(store):
     orders = [dict(customer_id=c, product_id="BUTTER", quantity=200) for c in ("C01", "C03")]
     plan = plan_for(store, MONDAY, orders, fleet=[{**BIG, "capacity": 16}])

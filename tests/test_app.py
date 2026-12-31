@@ -1,4 +1,5 @@
 import io
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,10 @@ APP = str(Path(__file__).resolve().parent.parent / "app.py")
 @pytest.fixture
 def app(monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "1")
-    at = AppTest.from_file(APP, default_timeout=100).run()
+    at = AppTest.from_file(APP, default_timeout=100)
+    at.session_state["demo"] = "own"
+    at.session_state["day"] = date.today() + timedelta(days=1)
+    at.run()
     assert not at.exception
     return at
 
@@ -24,7 +28,8 @@ def test_make_a_plan_and_see_it(app):
         source = Path(APP).read_text(encoding="utf-8")
         at = AppTest.from_string(source[:source.index("st.navigation([")].replace("Path(__file__)", f"Path({APP!r})")
                                  + f"\n{name}()\n", default_timeout=60)
-        at.session_state["store"] = app.session_state["store"]
+        at.session_state["store"], at.session_state["demo"] = app.session_state["store"], "own"
+        at.session_state["day"] = app.session_state["day"]
         at.run()
         assert not at.exception and not at.info
 
@@ -72,8 +77,6 @@ def test_customer_edits_are_saved(monkeypatch):
         ns["clean_customers"](pd.DataFrame(rows), {})
 
 def test_capacity_page_runs(monkeypatch):
-    from datetime import date, timedelta
-
     from bakery.store import Store
     monkeypatch.setenv("DEMO_MODE", "1")
     store, day = Store(), date.today() + timedelta(days=1)
@@ -81,7 +84,7 @@ def test_capacity_page_runs(monkeypatch):
     source = Path(APP).read_text(encoding="utf-8")
     source = source[:source.index("st.navigation([")].replace("Path(__file__)", f"Path({APP!r})") + "\ncapacity_page()\n"
     at = AppTest.from_string(source, default_timeout=150)
-    at.session_state["store"] = store
+    at.session_state["store"], at.session_state["demo"], at.session_state["day"] = store, "own", day
     at.run()
     next(n for n in at.number_input if n.label == "Croissant ovens").set_value(3)
     next(b for b in at.button if b.label == "Run the test").click().run()
@@ -113,3 +116,33 @@ def test_fleet_edits_and_daily_choice(app, monkeypatch):
     assert [v["id"] for v in store.day_vehicles(app.session_state["day"])] == ["V1", "V3"]
     app.multiselect[0].set_value([]).run()
     assert not app.exception and "Choose at least one vehicle." in [w.value for w in app.warning]
+
+
+@pytest.mark.parametrize("key", ["regular", "expedite", "minivan"])
+def test_demos_open_with_a_current_plan(monkeypatch, key):
+    from bakery.demos import is_current
+    assert is_current(key), "run: python -m bakery.demos"
+    monkeypatch.setenv("DEMO_MODE", "1")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert at.session_state["demo"] == "regular" and not at.exception         # what a new visitor sees
+    menu = next(b for b in at.selectbox if b.label == "Demo")
+    menu.set_value(key).run()
+    assert not at.exception and at.metric[0].label == "Baking starts"
+    assert not any("changed after this plan" in w.value for w in at.warning)
+    expedites = [e.value for e in at.error if "expedite" in e.value]
+    assert bool(expedites) == (key == "expedite")
+    assert at.multiselect[0].value == (["V1", "V2"] if key == "minivan" else ["V1"])
+
+
+def test_demo_does_not_touch_own_data(app):
+    own = app.session_state["store"]
+    menu = next(b for b in app.selectbox if b.label == "Demo")
+    menu.set_value("expedite").run()
+    app.multiselect[0].set_value(["V2"]).run()
+    assert not app.exception
+    saturday = app.session_state["day"]
+    assert own.plan_versions(saturday) == [] and not own.is_edited(saturday)
+    assert [v["id"] for v in own.day_vehicles(saturday)] == ["V1"]
+    next(b for b in app.selectbox if b.label == "Demo").set_value("own").run()
+    assert not app.exception and app.multiselect[0].value == ["V1"]
+    assert app.session_state["day"] == date.today() + timedelta(days=1)
